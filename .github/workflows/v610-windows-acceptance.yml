@@ -1,0 +1,23 @@
+name: v6.1.0 Windows acceptance
+on:
+  push:
+    branches: [qa/v6.1.0-windows-acceptance]
+permissions:
+  contents: read
+jobs:
+  verify-input:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Verify hosted runner and exact draft attachment
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'GitHub-hosted runner required' }
+          $pkg = Join-Path $env:RUNNER_TEMP 'candidate.exe'
+          & gh api "repos/$env:GITHUB_REPOSITORY/releases/assets/814133997" -H 'Accept: application/octet-stream' > $pkg
+          if ($LASTEXITCODE -ne 0) { throw 'Draft asset download failed' }
+          if ((Get-Item -LiteralPath $pkg).Length -ne 250887589 -or (Get-FileHash -LiteralPath $pkg).Hash -ne 'A66C2DAFF5203D3E4EED604E96AC4D4E667760BC8F6CDBC7D7F38E30964F52EF') { throw 'Draft asset differs from original build' }
+          'Original draft attachment verified'
+
