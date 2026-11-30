@@ -34,13 +34,13 @@ function writeAtomically(path, data) {
   }
 }
 
-export function openSessionVault(path) {
+export function openSessionVault(path, { freshPairing = false } = {}) {
   if (process.platform !== 'win32') throw new Error('This isolated session vault requires Windows');
   const aad = Buffer.from('zhike-baileys-qa-v1');
   let key;
   let wrapped;
   let snapshot;
-  if (existsSync(path)) {
+  if (!freshPairing && existsSync(path)) {
     const file = JSON.parse(readFileSync(path, 'utf8'));
     if (file.version !== 1) throw new Error('Unsupported isolated session vault version');
     wrapped = Buffer.from(file.key, 'base64');
@@ -57,7 +57,9 @@ export function openSessionVault(path) {
   }
   const creds = snapshot.creds;
   const keys = new Map(snapshot.keys);
+  let deferred = freshPairing;
   function save() {
+    if (deferred) return;
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', key, iv);
     cipher.setAAD(aad);
@@ -70,6 +72,7 @@ export function openSessionVault(path) {
   }
   return {
     restored: Boolean(creds.me?.id),
+    confirmPairing() { if (deferred) { deferred = false; save(); } },
     get historyAnchor() { return snapshot.historyAnchor; },
     storeHistoryAnchor(anchor) {
       snapshot.historyAnchor = anchor;

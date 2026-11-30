@@ -38,9 +38,10 @@ if(continuing) {
 }
 const archive=new AccountArchive(join(result,'archive.sqlite'),m=>proto.WebMessageInfo.encode(m).finish(),{allPrivate,maxPending:6});
 const status={connection:'等待连接',initialBatches:0,demandBatches:0,fullSyncRequested:0,devicePageRequests:0};
-const vault=openSessionVault(join(dir,'history-reader.vault'));
+const freshPairing=inline && process.argv.includes('--pair-again');
+const vault=openSessionVault(join(dir,'history-reader.vault'),{freshPairing});
 const resumeOnly = process.argv.includes('--resume');
-if(allPrivate && !resumeOnly && !(ownedDesktopDir && !vault.restored))throw Error('All-private run requires an isolated account');
+if(allPrivate && !resumeOnly && !freshPairing && !(ownedDesktopDir && !vault.restored))throw Error('All-private run requires an isolated account');
 if(allPrivate)status.scope='全部私聊';
 if(continuing)status.continuedFromCheckpoint=true;
 if(recoveryUsed)status.timeoutRecoveryUsed=true;
@@ -59,6 +60,7 @@ function report() {
 function finish(reason) {
   if(closed)return;
   closed=true;status.ended=reason;
+  if(inline && process.connected)process.send({verified:false,qr:''});
   for(const page of archive.activePages.values())archive.failPending(reason,page);
   report();socket?.end();process.exit(0);
 }
@@ -123,8 +125,12 @@ function connect() {
           attachArchiveAnalysis(archive,bytes=>proto.WebMessageInfo.decode(bytes));
         }catch{return finish('本机私聊分析初始化失败');}
       }
+      if(closed || socket!==s)return;
+      if(freshPairing){
+        try{vault.confirmPairing();}catch{return finish('本机新配对凭据保存失败');}
+      }
       if(inline)process.send({verified:true});
-      ready=true;status.connection='已连接';status.openedAt=Date.now();report();
+      ready=true;status.closeCode=null;status.connection='已连接';status.openedAt=Date.now();report();
       if(vault.restored && !continuing && !status.fullSyncRequested) {
         status.fullSyncRequested++;
         try {track(await s.sendPeerDataOperationMessage({peerDataOperationRequestType:proto.Message.PeerDataOperationRequestType.FULL_HISTORY_SYNC_ON_DEMAND,
@@ -134,6 +140,7 @@ function connect() {
     }
     if(u.connection==='close' && !closed) {
       ready=false;qrImage='';qrGeneration++;
+      if(inline && process.connected)process.send({verified:false,qr:''});
       const code=u.lastDisconnect?.error?.output?.statusCode;
       status.connection='已关闭';status.closeCode=Number(code)||null;
       if(code===515 && !ready && !status.openedAt && !status.initialBatches && !status.pairRestart){status.pairRestart=true;connect();return;}
@@ -154,6 +161,7 @@ function connect() {
         if(s!==socket || closed)return;
         bindAccount(s.user.id);
         await archive.ingest({messages:content},vault.auth.keys,false);
+        status.lastMessageAt=new Date().toISOString();
       }).catch(()=>finish('私聊增量处理失败')).finally(()=>{queued--;});
       return;
     }
@@ -196,7 +204,7 @@ function connect() {
     if(s!==socket || closed)return;
     const demand=batch.syncType===types.ON_DEMAND;
     if(demand)status.demandBatches++;else status.initialBatches++;
-    lastHistory=Date.now();queued++;
+    lastHistory=Date.now();status.lastBatchAt=new Date(lastHistory).toISOString();queued++;
     queue=queue.then(async()=>{
       if(s!==socket || closed)return;
       if(demand)await delivery;
@@ -210,6 +218,7 @@ function connect() {
 let sending=false;
 setInterval(async()=>{
   if(closed)return;
+  if(inline && process.connected)process.send({heartbeat:true,verified:ready && socket?.ws?.isOpen!==false});
   if(desktop){try{process.kill(parentPid,0);}catch{return finish('桌面会话已关闭');}}
   if(!inline && existsSync(join(result,'stop.local')))return finish('操作员结束');
   if(!allPrivate && ready && !queued && !lastHistory && Date.now()-status.openedAt>90000)return finish('连接后90秒未收到历史批次');

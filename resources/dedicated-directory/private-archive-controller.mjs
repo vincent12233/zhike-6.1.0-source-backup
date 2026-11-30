@@ -35,6 +35,7 @@ export function archiveController(dataDir) {
     const path=checked(join(dir,'account-archive','report.json'));
     return existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{};
   }
+  const live=job=>Boolean(job?.verified && job.child.connected && Date.now()-job.heartbeat<=15000);
   function list() {
     const rows=[];
     for(const [kind,parent] of [['local',root],['temp',realpathSync(tmpdir())]]){
@@ -45,7 +46,7 @@ export function archiveController(dataDir) {
         if(kind==='temp' && !existsSync(join(dir,'account-archive','archive.sqlite')))continue;
         const seatFile=checked(join(dir,'seat.key'));
         const seat=existsSync(seatFile)?readFileSync(seatFile,'utf8'):'';
-        rows.push({id,seat,enabled:existsSync(checked(join(dir,'auto.enabled'))),running:jobs.has(id),verified:jobs.get(id)?.verified===true,label:(kind==='local'?'桌面归档 ':'历史验收 ')+entry.name.slice(-8)});
+        rows.push({id,seat,enabled:existsSync(checked(join(dir,'auto.enabled'))),running:jobs.has(id),verified:live(jobs.get(id)),label:(kind==='local'?'桌面归档 ':'历史验收 ')+entry.name.slice(-8)});
       }
     }
     return rows;
@@ -56,11 +57,12 @@ export function archiveController(dataDir) {
     if(id && !sessions.some(row=>row.id===id))throw Error('采集会话归属不匹配');
     const active=jobs.get(id);
     const r=id?read(locate(id)):{};
-    return {sessions,id,active:active?.id||'',qr:active?.id===id?active.qr:'',notice:notices.get(id)||'',
-      code:r.closeCode||0,phase:r.ended||r.connection||'',saved:r.savedMessages||0,
+    return {sessions,id,active:active?.id||'',qr:active?.qr||'',notice:notices.get(id)||'',
+      heartbeat:active?.heartbeat||0, started:active?.started||0, lastMessageAt:r.lastMessageAt||'', lastBatchAt:r.lastBatchAt||'',
+      reason:r.ended||'',code:r.closeCode||0,phase:r.ended||r.connection||'',saved:r.savedMessages||0,
       chats:(r.chats||[]).map(({chat,saved,oldestUTC,coverage})=>({chat,saved,oldestUTC,coverage}))};
   }
-  function start(id,seat='',allowed=()=>true,binding) {
+  function start(id,seat='',allowed=()=>true,binding,freshPairing=false) {
     if(!allowed() || (seat && !/^[a-f0-9]{64}$/.test(seat)))throw Error('采集授权已失效');
     const existing=list().find(row=>seat && row.seat===seat);
     if(existing && id && existing.id!==id)throw Error('此账号已有绑定会话');
@@ -76,9 +78,10 @@ export function archiveController(dataDir) {
     const r=read(dir);
     if(!fresh && !owner && r.observedAt && !r.ended && Date.now()-Date.parse(r.observedAt)<15000)throw Error('该隔离归档已有活动探针');
     const paired=existsSync(join(dir,'history-reader.vault'));
-    if(!paired && !id.startsWith('local/'))throw Error('该会话缺少本机配对凭据');
+    if(!paired && !freshPairing && !id.startsWith('local/'))throw Error('该会话缺少本机配对凭据');
     const args=[dir,'--all-private','--desktop-qa'];
-    if(paired)args.push('--resume');
+    if(freshPairing)args.push('--pair-again');
+    else if(paired)args.push('--resume');
     if(r.ended && r.scope==='全部私聊')args.push('--continue-checkpoint');
     if(args.includes('--continue-checkpoint') && !r.timeoutRecoveryUsed && r.demandBatches &&
        r.chats?.some(c=>c.coverage==='旧页等待超时'))args.push('--recover-timeouts');
@@ -94,11 +97,12 @@ export function archiveController(dataDir) {
       child=fork(fileURLToPath(new URL('./account-archive-live.mjs',import.meta.url)),args,
       {env,execArgv:[],windowsHide:true,stdio:['ignore','ignore','ignore','ipc']});
     } catch(error){lease.close();throw error;}
-    const job={id,generation:randomUUID(),child,qr:''};jobs.set(id,job);notices.delete(id);
+    const job={id,generation:randomUUID(),child,started:Date.now(),heartbeat:0,qr:''};jobs.set(id,job);notices.delete(id);
     const guard=setInterval(()=>{if(!allowed())stop(id);},500);
     guard.unref();
     child.on('message',m=>{
-      if(jobs.get(id)===job && seat && m?.verified===true && allowed())job.verified=true;
+      if(jobs.get(id)!==job || !allowed())return;
+      if(seat && typeof m?.verified==='boolean'){job.verified=m.verified;job.heartbeat=Date.now();}
       if(jobs.get(id)===job && typeof m?.qr==='string' && (!m.qr || /^data:image\/png;base64,[a-zA-Z0-9+/=]+$/.test(m.qr)))job.qr=m.qr;
     });
     const end=failed=>{if(jobs.get(id)!==job)return;clearInterval(guard);jobs.delete(id);lease.close();notices.set(id,failed?'归档进程启动或运行失败':'本次归档已结束');};
@@ -106,6 +110,20 @@ export function archiveController(dataDir) {
     return status(id,seat);
   }
   function stop(id){const job=jobs.get(id);if(job?.child.connected)job.child.send('stop');}
+  async function pairAgain(id,seat,allowed,binding){
+    const row=list().find(s=>s.id===id && s.seat===seat);
+    if(!row || !seat || !allowed())throw Error('采集账号不可用');
+    const job=jobs.get(id);
+    if(job){
+      await new Promise((resolve,reject)=>{
+        const done=()=>{clearTimeout(timer);resolve();};
+        const timer=setTimeout(()=>{job.child.off('exit',done);reject(Error('原采集进程仍在退出'));},12000);
+        job.child.once('exit',done);
+        disable(id,seat);
+      });
+    }
+    return start(id,seat,allowed,binding,true);
+  }
   function facts(id,seat){
     const dir=locate(id);
     if(!seat || readFileSync(checked(join(dir,'seat.key')),'utf8')!==seat)throw Error('会话归属不匹配');
@@ -120,7 +138,7 @@ export function archiveController(dataDir) {
   }
   function providerScope(id,seat){
     const job=jobs.get(id);
-    if(!job?.verified || !seat)return null;
+    if(!live(job) || !seat)return null;
     const dir=locate(id);
     if(!existsSync(checked(join(dir,'auto.enabled'))) || readFileSync(checked(join(dir,'seat.key')),'utf8')!==seat)return null;
     const file=checked(join(dir,'account-archive','archive.sqlite'));
@@ -134,5 +152,5 @@ export function archiveController(dataDir) {
     if(existsSync(flag))unlinkSync(flag);
     stop(id);
   }
-  return {list,status,start,stop,disable,facts,providerScope,close(){for(const id of jobs.keys())stop(id);}};
+  return {list,status,start,pairAgain,stop,disable,facts,providerScope,close(){for(const id of jobs.keys())stop(id);}};
 }

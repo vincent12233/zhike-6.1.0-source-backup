@@ -3,6 +3,7 @@ import {archiveController} from './private-archive-controller.mjs';
 
 const seatKey=row=>createHash('sha256').update(JSON.stringify([row.id,row.created_at])).digest('hex');
 export function inlineArchiveService(dataRoot,accounts,fileFacts,filingSummary,expectedBinding,crmRevision,controller=archiveController(dataRoot)){
+  const pairing=new Set();
   const counts=new Map(), retries=new Map(), analyzed=new Map();
   const enabled=()=>accounts().filter(row=>row.purpose==='ordinary' && row.enabled);
   function allowed(key){return enabled().some(row=>seatKey(row)===key);}
@@ -18,7 +19,7 @@ export function inlineArchiveService(dataRoot,accounts,fileFacts,filingSummary,e
     const sessions=controller.list();
     for(const row of enabled()){
       const seat=binding(row,sessions);
-      if(!seat?.enabled)continue;
+      if(!seat?.enabled || pairing.has(row.id))continue;
       const key=seat.seat;
       try{
         if(seat.verified){
@@ -48,16 +49,36 @@ export function inlineArchiveService(dataRoot,accounts,fileFacts,filingSummary,e
     const rows=enabled().map(row=>{
       const key=seatKey(row), seat=binding(row,sessions);
       const state=seat?controller.status(seat.id,key,sessions):{};
+      const needsPair=[401,403,440].includes(state.code) || /重新配对|核验失败|二维码已失效/.test(state.phase);
+      let runtimePhase='idle';
+      if(seat){
+        if(seat.running && seat.enabled){
+          if(Date.now()-(state.heartbeat||state.started)>15000)runtimePhase='unresponsive';
+          else if(state.qr)runtimePhase='qr';
+          else runtimePhase=seat.verified?'online':'connecting';
+        }else if(seat.running)runtimePhase='stopping';
+        else runtimePhase=needsPair?'relink':seat.enabled?'reconnecting':'stopped';
+      }
+      const labels={idle:'等待授权',stopped:'已停止',stopping:'正在停止',online:'后台已连接',qr:'等待扫码',connecting:'正在建立连接',reconnecting:'等待重连',unresponsive:'采集进程无响应',relink:'需要重新扫码'};
       return {id:row.id,name:row.display_name||row.id,enabled:!!seat?.enabled,running:!!seat?.running,
-        bound:!!seat,runtimePhase:!seat?'idle':!seat.enabled?'stopped':seat.verified?'online':state.qr?'qr':seat.running?'connecting':'reconnecting',
-        phase:state.notice||state.phase||'等待授权',saved:state.saved||0,chats:state.chats?.length||0,
-        filing:{...counts.get(key),...(seat?filingSummary(key,row.id===accountId):{})},...(row.id===accountId && {qr:state.qr||'',details:state.chats||[]})};
+        bound:!!seat,runtimePhase,phase:labels[runtimePhase],heartbeat:state.heartbeat||0,
+        lastMessageAt:state.lastMessageAt,lastBatchAt:state.lastBatchAt,
+        reason:!seat?.running?(state.reason||state.notice||''):'',saved:state.saved||0,chats:state.chats?.length||0,
+        filing:{...counts.get(key),...(seat?filingSummary(key,row.id===accountId):{})},...(row.id===accountId && {qr:runtimePhase==='qr'?state.qr:'',details:state.chats||[]})};
     });
     return {accounts:rows,archives:sessions.filter(s=>!s.seat && !s.running).map(({id,label})=>({id,label}))};
   }
   function command({action,accountId,archiveId='',consent}){
     const row=enabled().find(item=>item.id===accountId);
     if(!row)throw Error('普通 WS 账号不可用');
+    if(pairing.has(accountId))throw Error('此账号正在重新配对');
+    if(action==='repair' && consent===true){
+      const seat=binding(row,controller.list());
+      if(!seat)throw Error('尚未绑定采集会话');
+      pairing.add(accountId);
+      return controller.pairAgain(seat.id,seat.seat,()=>allowed(seat.seat),expectedBinding(row))
+        .then(()=>status(accountId)).finally(()=>pairing.delete(accountId));
+    }
     if(action==='stop'){revoke(accountId);return status(accountId);}
     if(action!=='enable' || consent!==true)throw Error('请先授权该账号自动采集与补档');
     const key=seatKey(row);

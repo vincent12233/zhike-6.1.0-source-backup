@@ -15,6 +15,7 @@
         selected=b.dataset.account;
         if(b.dataset.archiveAction==='view'){preferred='';void this.update();return;}
         if(b.dataset.archiveAction==='enable' && !window.confirm('授权此账号在本机自动采集全部私聊，并依据私聊问答补齐已匹配客户的空字段？已开启生产 AI 时，匹配客户的文字将交给配置的模型服务商。下次启动将自动续采。'))return;
+        if(b.dataset.archiveAction==='repair' && !window.confirm('为“'+b.dataset.label+'”重新扫码？该账号将暂停采集，请用原 WhatsApp 账号扫码。已有归档将保留。'))return;
         void this.update({action:b.dataset.archiveAction,accountId:selected,archiveId:preferred,consent:true});
       };
       this.onchange=event=>{if(event.target.matches('[data-archive-choice]'))preferred=event.target.value;};
@@ -41,7 +42,14 @@
         }
         this.querySelector('[role=status]').textContent=data.accounts.length?'':'请先添加一个普通 WS 账号。';
       }catch(error){
-        if(this.isConnected && this.request===request)this.querySelector('[role=status]').textContent=error.message;
+        if(this.isConnected && this.request===request){
+          this.querySelector('[role=status]').textContent=error.message;
+          if(!command){
+            this.last=null;
+            for(const row of this.querySelectorAll('tbody tr'))row.cells[1].textContent='状态暂不可用';
+            this.querySelector('[data-detail]').replaceChildren(el('p','暂时无法读取当前连接状态，正在重试。'));
+          }
+        }
       }finally{
         if(this.request===request){
           this.commandPending=false;
@@ -70,13 +78,21 @@
       detail.replaceChildren();
       if(!account)return;
       detail.append(el('h4',account.name));
+      const displayTime=value=>value?new Date(value).toLocaleString():'暂无记录';
+      detail.append(el('p','后台采集状态：'+account.phase+' · 最近进程心跳：'+displayTime(account.heartbeat)));
+      detail.append(el('p','最近收到历史批次：'+displayTime(account.lastBatchAt)+' · 最近收到私聊增量：'+displayTime(account.lastMessageAt)));
+      if(account.reason)detail.append(el('p','上次结束原因：'+account.reason));
+      if(account.bound){
+        const repair=button('重新扫码','repair',account.id);
+        repair.dataset.label=account.name;detail.append(repair);
+      }
       if(!account.enabled && archives.length && !account.saved){
         const label=el('label','关联设备 '),select=el('select');
         select.dataset.archiveChoice='';select.add(new Option('新设备扫码',''));
         for(const a of archives)select.add(new Option(a.label,a.id));
         select.value=preferred;label.append(select);detail.append(label);
       }
-      if(account.qr){const img=el('img');img.width=224;img.height=224;img.alt='使用此账号的 WhatsApp 扫码';img.src=account.qr;detail.append(img);}
+      if(account.qr){const img=el('img');img.width=320;img.height=320;img.alt='使用此账号的 WhatsApp 扫码';img.src=account.qr;detail.append(img);}
       const f=account.filing;
       if(f.error)detail.append(el('p',f.error));
       else if(f.matched!==undefined)detail.append(el('p','已补字段 '+f.filled+' · 未匹配或身份冲突 '+f.unmatched+' · 已有值或已锁定 '+f.protected));
@@ -169,12 +185,12 @@
   class ArchiveStatus extends HTMLElement{
     connectedCallback(){this.refresh();}
     disconnectedCallback(){clearTimeout(this.timer);}
-    draw(){this.textContent=counts===null?'正在读取采集状态':counts+' 个账号采集中';}
+    draw(){this.textContent=counts===null?'正在读取采集状态':counts+' 个后台账号在线';}
     async refresh(){
       try{const response=await fetch(api,{cache:'no-store'});
         if(!response.ok)throw Error();
         counts=(await response.json()).accounts.filter(a=>a.runtimePhase==='online').length;this.draw();
-      }catch{this.textContent='采集状态暂不可用';}
+      }catch{counts=null;this.textContent='采集状态暂不可用';}
       if(this.isConnected)this.timer=setTimeout(()=>this.refresh(),10000);
     }
   }

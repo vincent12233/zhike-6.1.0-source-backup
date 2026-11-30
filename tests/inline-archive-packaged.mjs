@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {randomUUID,createHash} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdtempSync,cpSync,mkdirSync,symlinkSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
+import {mkdtempSync,readdirSync,unlinkSync,cpSync,mkdirSync,symlinkSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -25,19 +25,22 @@ writeFileSync(worker,source.replace("import makeSocket, {jidNormalizedUser,proto
 const now=new Date().toISOString();
 const key=id=>createHash('sha256').update(JSON.stringify([id,now])).digest('hex');
 writeFileSync(join(dep,'offline-fixture.mjs'),`
-import {readFileSync} from 'node:fs';import {join} from 'node:path';import {EventEmitter} from 'node:events';
-export default function(){
+import {readFileSync,existsSync} from 'node:fs';import {join} from 'node:path';import {EventEmitter} from 'node:events';
+export default function({auth}){
  const one=readFileSync(join(process.argv[2],'seat.key'),'utf8')===${JSON.stringify(key('one'))};
  const peer=(one?'919000000001':'919000000002')+'@s.whatsapp.net';
  const ev=new EventEmitter(),ws=new EventEmitter();
  const msg=(id,fromMe,conversation,t)=>({key:{id,remoteJid:peer,fromMe},message:{conversation},messageTimestamp:t});
- setTimeout(()=>ev.emit('connection.update',{qr:'fixture'}),50);
- setTimeout(()=>ev.emit('connection.update',{connection:'open'}),200);
+ const repair=process.argv.includes('--pair-again'),wrong=repair && existsSync(${JSON.stringify(join(root,"wrong"))});
+ const owner=(wrong?'10000000009':one?'10000000001':'10000000002')+'@s.whatsapp.net';
+ if(!auth.creds.me)setTimeout(()=>ev.emit('connection.update',{qr:'fixture'}),50);
+ const openDelay=repair?1300:200;
+ setTimeout(()=>{ev.emit('creds.update',{me:{id:owner}});ev.emit('connection.update',{connection:'open'});},openDelay);
  const turns=[msg('question',true,'你是投资者吗？',300),msg('answer',false,one?'是':'不是',310),msg('job',false,'我的职业是医生。',330),msg('city',false,'I live in Mumbai.',332),msg('hobby',false,'我的兴趣是绘画。',335),msg('family',false,'我家有两个孩子。',337),msg('ticket',false,'我跟票买入了AAPL。',340),msg('registration',false,'我已报名读书会。',345),...(one?[msg('age',false,'我今年38岁。',350),msg('yearsQ',true,'你炒股了几年？',355),msg('yearsA',false,'三年',360)]:[])];
- setTimeout(()=>ev.emit('messaging-history.set',{chats:[{id:peer,unreadCount:1,endOfHistoryTransferType:1}],messages:turns}),600);
- setTimeout(()=>ev.emit('messages.upsert',{type:'notify',messages:turns}),900);
- let seq=0;const timer=setInterval(()=>ev.emit('messages.upsert',{type:'notify',messages:[msg('live'+(++seq),false,'测试增量',400+seq)]}),1300);
- return {ev,ws,user:{id:(one?'10000000001':'10000000002')+'@s.whatsapp.net'},end(){clearInterval(timer);}};
+ setTimeout(()=>ev.emit('messaging-history.set',{chats:[{id:peer,unreadCount:1,endOfHistoryTransferType:1}],messages:turns}),openDelay+400);
+ setTimeout(()=>ev.emit('messages.upsert',{type:'notify',messages:turns}),openDelay+700);
+ let seq=0;const timer=setInterval(()=>ev.emit('messages.upsert',{type:'notify',messages:[msg('live'+(++seq),false,'测试增量',400+seq)]}),2100);
+ return {ev,ws,user:{id:owner},end(){clearInterval(timer);}};
 }`);
 const reserve=createServer();reserve.listen(0,'127.0.0.1');await once(reserve,'listening');const port=reserve.address().port;await new Promise(r=>reserve.close(r));
 const token=randomUUID(),base='http://127.0.0.1:'+port;
@@ -134,6 +137,32 @@ try{
  (await import('node:fs')).unlinkSync(flag);
  const before=stopped.accounts.find(a=>a.id==='two').saved;
  await until(async()=>{const list=(await api(path)).accounts;return !list.find(a=>a.id==='one').running&&list.find(a=>a.id==='two').saved>before;});
+ const seatRoot=join(root,'Zhike6-S5QA','private-archives');
+ const seatDir=readdirSync(seatRoot).map(name=>join(seatRoot,name)).find(dir=>readFileSync(join(dir,'seat.key'),'utf8')===key('one'));
+ const oldReport=join(seatDir,'account-archive','report.json');
+ const historical=JSON.parse(readFileSync(oldReport));delete historical.ended;historical.connection='已连接';
+ writeFileSync(oldReport,JSON.stringify(historical));
+ const account=async id=>(await api(path+'?accountId='+id)).accounts.find(a=>a.id===id);
+ assert.equal((await account('one')).phase,'已停止');
+ const vault=join(seatDir,'history-reader.vault'), prior=readFileSync(vault);
+ writeFileSync(join(root,'wrong'),'');
+ await api(path,{action:'repair',accountId:'one',consent:true});
+ await until(async()=> (await account('one')).qr?.startsWith('data:image/png;base64,'));
+ assert.equal((await account('two')).runtimePhase,'online');
+ await until(async()=> (await account('one')).runtimePhase==='relink');
+ assert.deepEqual(readFileSync(vault),prior);
+ unlinkSync(join(root,'wrong'));
+ await api(path,{action:'repair',accountId:'one',consent:true});
+ await until(async()=> (await account('one')).runtimePhase==='online');
+ assert.equal((await account('one')).saved>=historical.savedMessages,true);
+ assert.notDeepEqual(readFileSync(vault),prior);
+ await api(path,{action:'repair',accountId:'one',consent:true});
+ await until(async()=> (await account('one')).runtimePhase==='qr');
+ assert.equal((await account('two')).runtimePhase,'online');
+ await until(async()=> (await account('one')).runtimePhase==='online');
+ await api(path,{action:'stop',accountId:'one'});
+ await until(async()=> !(await account('one')).running);
+ console.log('Passed: stale report stays offline; re-pair stopped and active seats; wrong device preserves vault; verified device retains archive; other account stays online.');
  child.kill();await once(child,'exit');await delay(1200);child=launch();await ready();
  try{await until(async()=>{const a=(await api(path)).accounts;return !a.find(x=>x.id==='one').enabled && a.find(x=>x.id==='two').running && a.find(x=>x.id==='two').filing.filled>=1;});}
  catch(error){console.error('Synthetic restart status',JSON.stringify((await api(path)).accounts.map(({id,enabled,running,phase,filing,saved})=>({id,enabled,running,phase,filing,saved}))));throw error;}

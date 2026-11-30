@@ -3978,8 +3978,8 @@ const server = createServer(async (req, res) => {
       if(req.method==='GET')return json(res,200,inlineArchives.status(url.searchParams.get('accountId')||''));
       if(req.method!=='POST')return json(res,405,{error:'请求方式无效'});
       const body=JSON.parse((await readBody(req,4096)).toString('utf8'));
-      try{return json(res,200,inlineArchives.command(body));}
-      catch{return json(res,409,{error:'账号授权或归档绑定不可用，请刷新账号状态。'});}
+      try{return json(res,200,await inlineArchives.command(body));}
+      catch(err){const known=['原采集进程仍在退出','此账号正在重新配对','尚未绑定采集会话','普通 WS 账号不可用'];return json(res,409,{error:known.includes(err.message)?err.message:'账号授权或归档绑定不可用，请刷新账号状态。'});}
     }
     if (url.pathname === '/api/qa/private-archive') {
       if(!archiveQaEnabled)return json(res,403,{error:'请从知客 S5 扫码验收打开私聊归档'});

@@ -13,7 +13,7 @@ test('collection controls in the workbench handle clicks once, including during 
   page.setDefaultTimeout(6000);
   const writes=[];
   let holdPoll,releasePoll,failNext=false;
-  const accounts=['A','B'].map(id=>({id,name:'测试账号 '+id,phase:'测试',enabled:true,chats:1,saved:1,filing:{filled:0}}));
+  const accounts=['A','B'].map(id=>({id,name:'测试账号 '+id,phase:'后台已连接',bound:true,enabled:true,chats:1,saved:1,filing:{filled:0}}));
   await page.route('**/*',async route=>{
     const u=new URL(route.request().url());
     if(u.origin!==origin)return route.abort();
@@ -21,7 +21,8 @@ test('collection controls in the workbench handle clicks once, including during 
       let id=u.searchParams.get('accountId');
       if(route.request().method()==='POST'){
         const cmd=route.request().postDataJSON();writes.push([cmd.action,cmd.accountId]);
-        id=cmd.accountId;accounts.find(a=>a.id===id).enabled=cmd.action==='enable';
+        id=cmd.accountId;const seat=accounts.find(a=>a.id===id);seat.enabled=cmd.action!=='stop';
+        if(cmd.action==='repair'){assert.equal(cmd.consent,true);seat.phase='等待扫码';seat.qr='data:image/png;base64,AA==';}
       }else if(holdPoll && id==='B'){
         holdPoll();holdPoll=null;await new Promise(resolve=>{releasePoll=resolve;});
       }
@@ -74,6 +75,13 @@ test('collection controls in the workbench handle clicks once, including during 
   });
   assert.match(remounted[0],/测试会话 A/);
   assert.equal(remounted[1],remounted[0],'unchanged status must restore the same detail after remounting');
+  const repair=panel.getByRole('button',{name:'重新扫码',exact:true});
+  page.once('dialog',d=>d.dismiss());await repair.click();
+  assert.equal(writes.length,2);
+  page.once('dialog',d=>d.accept());await repair.click();
+  await panel.getByAltText('使用此账号的 WhatsApp 扫码').waitFor();
+  assert.deepEqual(writes.at(-1),['repair','A']);
+  await panel.getByText(/后台采集状态：等待扫码/).waitFor();
   failNext=true;await button('A','查看').click();
   await panel.getByText('隔离接口测试错误',{exact:true}).waitFor();
   assert.equal(await toast.count(),0);
