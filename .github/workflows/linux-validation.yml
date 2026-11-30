@@ -1,0 +1,107 @@
+name: Linux development validation
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      soak:
+        description: Run the synthetic 15-minute Sidecar stability observation
+        type: boolean
+        default: false
+  schedule:
+    - cron: '31 2 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: checkout
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: '10.0.100'
+      - name: Prepare the development tools
+        id: prepare
+        run: bash scripts/cloud/setup.sh
+      - name: Verify migrations, security rules, synthetic browser and local regressions
+        id: checks
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+        run: bash scripts/cloud/check-ci.sh "$BASE_REF"
+      - name: Record Linux validation outcomes
+        if: ${{ !cancelled() }}
+        env:
+          SOURCE_COMMIT: ${{ steps.checkout.outputs.commit }}
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          PREPARE: ${{ steps.prepare.outcome }}
+          CHECKS: ${{ steps.checks.outcome }}
+        run: |
+          mkdir -p work/linux-report
+          node -e 'const {SOURCE_COMMIT,CHECKOUT,PREPARE,CHECKS}=process.env; console.log(JSON.stringify({sourceCommit: SOURCE_COMMIT || "unknown", checkout:CHECKOUT, prepare:PREPARE, regression:CHECKS}, null, 2))' > work/linux-report/validation.json
+          {
+            printf '### Linux validation\n\n'
+            printf 'Source commit: %s\n\n' "${SOURCE_COMMIT:-unknown}"
+            printf '| Check | Outcome |\n| --- | --- |\n'
+            printf '| Checkout | %s |\n| Prepare | %s |\n| Regression | %s |\n' "$CHECKOUT" "$PREPARE" "$CHECKS"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload compact Linux validation report
+        id: report_upload
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-report-${{ github.run_attempt }}
+          path: work/linux-report/validation.json
+          if-no-files-found: error
+          retention-days: 2
+      - name: Record Linux report availability
+        if: ${{ !cancelled() }}
+        env:
+          REPORT_UPLOAD: ${{ steps.report_upload.outcome }}
+        run: |
+          printf '\nValidation report upload: %s\n' "$REPORT_UPLOAD" >> "$GITHUB_STEP_SUMMARY"
+
+  soak:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.soak)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+      - name: Observe bounded synthetic startup, crash recovery and workloads
+        id: observation
+        run: |
+          mkdir -p work/soak
+          node scripts/development/run-performance-baseline.cjs 900 | tee work/soak/performance.json
+        shell: bash
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: report_upload
+        continue-on-error: true
+        with:
+          name: synthetic-sidecar-soak
+          path: work/soak/performance.json
+          if-no-files-found: error
+          retention-days: 2
+      - name: Record soak report availability
+        if: ${{ !cancelled() }}
+        env:
+          OBSERVATION: ${{ steps.observation.outcome }}
+          REPORT_UPLOAD: ${{ steps.report_upload.outcome }}
+        run: |
+          printf 'Synthetic Sidecar soak: %s\n\nSoak report upload: %s\n' "$OBSERVATION" "$REPORT_UPLOAD" >> "$GITHUB_STEP_SUMMARY"

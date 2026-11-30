@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "知客 WS 分析输出",
+  "type": "object",
+  "required": [
+    "summary",
+    "confidence",
+    "profileFacts"
+  ],
+  "$defs": {
+    "fact": {
+      "type": "object",
+      "required": [
+        "value",
+        "state",
+        "confidence",
+        "evidence",
+        "sourceRole"
+      ],
+      "properties": {
+        "value": {
+          "type": [
+            "string",
+            "boolean",
+            "number",
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 30
+        },
+        "state": {
+          "enum": [
+            "known",
+            "missing",
+            "pending",
+            "declined"
+          ]
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "evidence": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "questionEvidence": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "sourceRole": {
+          "enum": [
+            "customer",
+            "operator",
+            "third_party"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "properties": {
+    "summary": {
+      "type": "string",
+      "maxLength": 2400
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "profileFacts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preferred_name": {
+          "$ref": "#/$defs/fact"
+        },
+        "age": {
+          "$ref": "#/$defs/fact"
+        },
+        "gender": {
+          "$ref": "#/$defs/fact"
+        },
+        "occupation": {
+          "$ref": "#/$defs/fact"
+        },
+        "work_context": {
+          "$ref": "#/$defs/fact"
+        },
+        "is_investor": {
+          "$ref": "#/$defs/fact"
+        },
+        "investment_years": {
+          "$ref": "#/$defs/fact"
+        },
+        "holdings": {
+          "$ref": "#/$defs/fact"
+        },
+        "investment_habits": {
+          "$ref": "#/$defs/fact"
+        },
+        "investment_preferences": {
+          "$ref": "#/$defs/fact"
+        },
+        "family_context": {
+          "$ref": "#/$defs/fact"
+        },
+        "life_interests": {
+          "$ref": "#/$defs/fact"
+        },
+        "future_plans": {
+          "$ref": "#/$defs/fact"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "sourceCommit": "4377b9b577fd9e9737353db8741c6c47b0ecf63f",
+  "result": "success",
+  "failedStage": "",
+  "run": "https://github.com/vincent12233/zhike-4.2-ws-workbench/actions/runs/45328134847",
+  "artifact": "",
+  "draft": "https://github.com/vincent12233/zhike-4.2-ws-workbench/releases/tag/untagged-c8ea07c7cb16a6affbba",
+  "download": "https://github.com/vincent12233/zhike-4.2-ws-workbench/releases/download/untagged-c8ea07c7cb16a6affbba/zhike-6.1.0-win-x64-setup.exe",
+  "installer": "zhike-6.1.0-win-x64-setup.exe",
+  "sha256": "C2E002CD9C459A06E89BEF702ADDBBC24B51442416269A8A2770CB6A6A60FF5D",
+  "bytes": "114288188",
+  "signingStatus": "unsigned"
+}

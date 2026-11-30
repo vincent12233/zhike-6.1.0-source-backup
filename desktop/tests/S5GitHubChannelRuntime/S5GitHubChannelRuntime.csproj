@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);S5_QA_ISOLATED</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Zhike.Desktop/Services/S5GitHubChannelSource.cs" Link="S5GitHubChannelSource.cs" />
+    <Compile Include="../../src/Zhike.Desktop/Services/S5QaUpdateNavigation.cs" Link="S5QaUpdateNavigation.cs" />
+  </ItemGroup>
+</Project>

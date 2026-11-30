@@ -1,0 +1,100 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { DatabaseSync } = require('node:sqlite');
+const path = require('node:path');
+const test = require('node:test');
+const { createWsCaptureSidecar } = require('./helpers/ws-capture-sidecar-fixture.cjs');
+const repo = path.join(__dirname, '..');
+const manifest = require.resolve('playwright/package.json', { paths: [path.join(repo, '.tools/browser'), repo] });
+assert.equal(require(manifest).version, '1.62.1');
+const { chromium } = require(path.dirname(manifest));
+
+test('Chat retention real page keeps content by default, discards stale scope and confirms exactly one SQLite cleanup', { timeout: 60000 }, async t => {
+  const fixture = await createWsCaptureSidecar(); let browser, db;
+  t.after(async () => { db?.close(); try { await browser?.close(); } finally { await fixture.close(); } });
+  const state = (await fixture.request('/api/state')).body;
+  state.customers = [{ id: 'retention-customer', phone: '12025550101', name: '保留业务客户', note: 'Keep manual note' }];
+  state.tickets = [{ id: 'retention-ticket', customerId: 'retention-customer', status: '已确认', note: 'Keep business record' }];
+  assert.equal((await fixture.request('/api/state', { method: 'POST', body: state, headers: { 'x-state-version': state.version } })).status, 200);
+  db = new DatabaseSync(fixture.databasePath);
+  db.exec("UPDATE ws_accounts SET enabled=0 WHERE id='default'");
+  db.prepare("INSERT INTO ws_accounts(id,display_name,purpose,enabled,created_at,updated_at) VALUES('retention-other','另一账号','ordinary',0,'2020-01-01','2020-01-01')").run();
+  db.prepare(`INSERT INTO ws_conversations(id,account_id,external_id,title,customer_id,last_message_text,data_json,created_at,updated_at)
+    VALUES('retention-chat','default','12025550101@c.us','可清理旧私聊','retention-customer','PRIVATE_RETENTION_BODY','{"conversationType":"direct"}','2020-01-01','2020-01-01')`).run();
+  db.prepare(`INSERT INTO ws_messages(id,account_id,conversation_id,external_id,direction,original_text,translated_text,created_at,updated_at)
+    VALUES('retention-message','default','retention-chat','external-retention','receive','PRIVATE_RETENTION_BODY','PRIVATE_TRANSLATION','2020-01-01','2020-01-01')`).run();
+  const raw = () => db.prepare("SELECT original_text,translated_text FROM ws_messages WHERE id='retention-message'").get();
+  browser = await chromium.launch({ executablePath: process.env.ZHIKE_TEST_CHROMIUM || (process.platform === 'linux' ? '/usr/bin/chromium' : undefined), headless: true, args: ['--disable-background-networking'] });
+  const context = await browser.newContext({ viewport: { width: 1500, height: 1000 }, serviceWorkers: 'block' });
+  let holdPath = '', release, held, signalHeld, finished, signalFinished, confirms = 0;
+  const hold = pathname => { holdPath = pathname; held = new Promise(resolve => { signalHeld = resolve; }); finished = new Promise(resolve => { signalFinished = resolve; }); };
+  await context.route('**/*', async route => {
+    const request = route.request(), url = new URL(request.url());
+    if (url.origin !== fixture.origin) return route.abort();
+    if (!url.pathname.startsWith('/api/')) return route.continue();
+    const headers = { ...request.headers(), 'x-zhike-api-token': fixture.token };
+    if (url.pathname === '/api/ws/chat-retention/confirm') confirms++;
+    if (url.pathname === holdPath) {
+      holdPath = '';
+      const response = await route.fetch({ headers });
+      const gate = new Promise(resolve => { release = resolve; }); signalHeld();
+      await gate;
+      try { await route.fulfill({ response }); } catch { /* closed/aborted client no longer owns this result */ }
+      signalFinished(); return;
+    }
+    return route.continue({ headers });
+  });
+  const page = await context.newPage(); page.setDefaultTimeout(10000);
+  await page.goto(fixture.origin);
+  hold('/api/ws/accounts');
+  await page.locator('#mainNav [data-view="quality"]').click();
+  const panel = page.locator('#chatRetentionPanel'); await panel.waitFor(); await held;
+  await panel.locator('[data-retention-before]').fill('2024-01-01');
+  release(); await finished;
+  await page.waitForFunction(() => document.querySelectorAll('[data-retention-account] option').length === 3);
+  assert.equal(raw().original_text, 'PRIVATE_RETENTION_BODY', 'opening and changing date never clears content');
+  assert.match(await panel.textContent(), /默认长期保留/);
+  await panel.locator('[data-retention-account]').selectOption('default');
+  hold('/api/ws/chat-retention/preview');
+  await panel.locator('[data-retention-action="preview"]').click(); await held;
+  await panel.locator('[data-retention-account]').selectOption('retention-other');
+  release(); await finished;
+  assert.equal(await panel.locator('[data-retention-select]').count(), 0, 'late first account preview must not appear in second account');
+  assert.equal(await panel.locator('[data-retention-action="request"]').isDisabled(), true);
+  await panel.locator('[data-retention-account]').selectOption('default');
+  await panel.locator('[data-retention-action="preview"]').click();
+  await panel.locator('[data-retention-select]').waitFor();
+  assert.ok(!(await panel.textContent()).includes('PRIVATE_RETENTION_BODY'));
+  assert.equal(raw().original_text, 'PRIVATE_RETENTION_BODY');
+  await panel.locator('[data-retention-select]').check();
+  await panel.locator('[data-retention-action="request"]').click();
+  await panel.locator('[data-retention-confirm-area]:not([hidden])').waitFor();
+  assert.equal(raw().original_text, 'PRIVATE_RETENTION_BODY', 'issuing confirmation alone never clears data');
+  assert.equal(await panel.locator('[data-retention-action="confirm"]').isDisabled(), true);
+  await panel.locator('[data-retention-phrase]').fill('清理当前资料库聊天原文');
+  await panel.locator('[data-retention-ack]').check();
+  hold('/api/ws/chat-retention/confirm');
+  await panel.locator('[data-retention-action="confirm"]').click(); await held;
+  assert.equal(await panel.locator('button:not(:disabled),input:not(:disabled),select:not(:disabled)').count(), 0);
+  await panel.evaluate(element => {
+    const ack = element.querySelector('[data-retention-ack]'); ack.dispatchEvent(new Event('change', { bubbles: true }));
+    element.querySelector('[data-retention-phrase]').dispatchEvent(new Event('input', { bubbles: true }));
+    element.querySelector('[data-retention-action="confirm"]').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  release(); await finished;
+  await page.waitForFunction(() => document.querySelector('[data-retention-notice]')?.textContent.includes('已清空当前资料库'));
+  assert.equal(confirms, 1, 'in-flight confirmation is single-flight');
+  assert.deepEqual({ ...raw() }, { original_text: '', translated_text: '' });
+  assert.equal(db.prepare("SELECT count(*) n FROM customer_governance_actions WHERE source='chat-retention'").get().n, 1);
+  const after = (await fixture.request('/api/state')).body;
+  assert.deepEqual(after.customers, state.customers); assert.deepEqual(after.tickets, state.tickets);
+  assert.match(await panel.textContent(), /备份和外部副本未清理/);
+  await page.waitForFunction(() => document.querySelectorAll('[data-retention-account] option').length === 3);
+  await panel.locator('[data-retention-account]').selectOption('default');
+  await panel.locator('[data-retention-before]').fill('2024-01-01');
+  hold('/api/ws/chat-retention/preview');
+  await panel.locator('[data-retention-action="preview"]').click(); await held;
+  await page.locator('#mainNav [data-view="customers"]').click();
+  release(); await finished;
+  assert.equal(await page.locator('#chatRetentionPanel').count(), 0, 'closed page discards late preview');
+});

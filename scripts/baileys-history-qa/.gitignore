@@ -1,0 +1,7 @@
+node_modules/
+.pnpm-store/
+*.vault
+*.vault.tmp
+*.sqlite
+*.sqlite-*
+*.log

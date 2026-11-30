@@ -1,0 +1,53 @@
+# 知客V5.0
+
+从源码 ZIP 新建仓库时，先看[源码接续与本机构建](docs/development/source-handoff.md)。
+
+「知客V5.0」为产品名称。Windows 安装器与本机服务使用构建版本 6.1.0，既有客户资料继续使用原数据目录。本轮修复和发布前待核对的项目见[业务与稳定性复核记录](docs/audit/zhike-v5-review.md)。
+
+知客使用 WinUI 3、WebView2 和随包 Node SQLite 本机服务。安装和本地服务正常后，客户、跟票、入金、报名、统计、导入和备份等本机业务不依赖外网。WhatsApp 聊天、独立采集会话和用户主动调用的外部 AI 服务需要联网。
+
+当前业务方向依据[核心业务总纲 V3.0](docs/product/core-business-v3.md)。专用 WS 负责发现客户、基础建档和群组关系，普通 WS 负责私聊采集和资料完善，两者通过统一 CRM 协同。当前工作记录在[业务收敛审计](docs/audit/business-convergence.md)，后续工作按[核心开发任务](docs/development/core-tasks.md)推进。生产入口保持 FROZEN。
+
+历史 `v6.1.0-rc.3` 发布记录，包含独立后台采集：采集端使用单独扫码的会话，与前台聊天同时运行；生产群组管理读取本机已保存的群目录及成员关系。认证 profile 复制保持禁用。操作步骤和验证边界见[独立采集会话说明](docs/release/independent-collector-followup.md)。
+
+## 下载与首次使用
+
+- 历史 rc.3 的应用与安装器版本保持 **6.1.0**，预发行标签为 **`v6.1.0-rc.3`**。[打开 rc.3 下载页](https://github.com/vincent12233/zhike-4.2-ws-workbench/releases/tag/v6.1.0-rc.3)，同时取得 `zhike-6.1.0-win-x64-setup.exe` 和 `release-output-manifest.json`。Release ID 为 `451230083`；安装包源码为 `bddb8ae33604110cdd191d7b7589fc8fe9d692bf`。完整记录见[当前版本索引](docs/current-release-index.md)。
+- rc.3 安装器为 `114177547` bytes，SHA-256 为 `F8D7CA52106BA9A7CE824DF4AE79A217C36D5860F499B9B6775138919498988B`，当前未签名（unsigned）。同次清单为 `442` bytes，SHA-256 为 `b3932186cde2c8b42a1e924c382b40c51a5bcad80a431d6a4a3082a6f1343b83`。下载后核对两项资产，不能沿用 rc.2 数值。
+- [已发布的历史 rc.2](https://github.com/vincent12233/zhike-4.2-ws-workbench/releases/tag/v6.1.0-rc.2)仍可供追溯，但不包含本轮独立采集和群组查询改动。其源码与校验值单列在当前版本索引中。下载需要登录已有该私有仓库访问权限的 GitHub 账号。
+- 安装器要求 Windows x64、系统内部版本 22621 或以上，并要求先安装 WebView2 Evergreen Runtime。缺少此依赖时安装器会中止。随包提供 .NET、Windows App SDK 和 Node，无须另装这些运行时。
+- 已在 Windows 2025 runner 完成首次安装、同包覆盖安装与卸载检查，核验 624 个文件及安装目录外的合成数据保留；[构建验证记录](https://github.com/vincent12233/zhike-4.2-ws-workbench/actions/runs/44510928815)。真实目标 Windows 操作、用户数据跨候选升级及真实 WS 仍未验收。历史边界见[rc.2 安装就绪状态](docs/release/installation-readiness.md)。
+- 安装新候选时，对照同次清单校验安装器 SHA-256 和实际签名状态，保留 Windows 安全保护。安装后从桌面或开始菜单打开“知客V5.0”。首次使用会在 `%LOCALAPPDATA%\Zhike6` 创建空 SQLite 库。安装和备份步骤见[本机部署说明](docs/local-desktop-deployment.md)。
+- 有已有资料时，升级前在“数据中心”导出备份。新旧版本的外置数据目录保持分离。程序不自动迁移旧 `%LOCALAPPDATA%\Zhike`。
+- rc.2 与 rc.3 的应用版本号和安装器文件名相同；请用 Release 标签、清单的源码提交及 SHA-256 区分，避免误装旧候选。
+
+## rc.3 的使用范围
+
+| 能力 | 当前可用范围 |
+|---|---|
+| 客户与业务 | 同一客户的跟票、入金、报名和跟进保持独立。渠道、VIP、群组和任务可使用系统设置中的筛选选项。 |
+| WS 前台聊天 | 在 WS 工作台选择账号，首次由用户在官方页面扫码或登录。每个账号使用独立的 WebView2 会话。真实账号体验以目标环境为准。 |
+| WS 手动导入 | 用户可导入获准处理的当前可见或选中内容。群组、联系人和审计页面展示已保存的本机资料。 |
+| WS 独立后台采集 | 使用当前所选账号的手机再次扫码，采集端就绪后可发现会话、采集已读历史及监测选定群组，并可暂停或恢复。前台聊天与采集状态分别显示；真实双会话体验仍待 Windows 验收。 |
+| 本机群组管理 | 生产页面读取已保存的群目录、成员关系、同步记录和审计；已观察关系不代表实时完整花名册。 |
+| AI 与跟进 | 可查看本机摘要、待确认建议和跟进提醒。显式联网请求需要用户配置服务并确认提交。生产 Worker 和自动 AI 消费者保持关闭。 |
+
+在当前源码中，VIP 只作为客户标签。普通账号的已读私聊先匹配群组监测账号已建档或已关联的客户。经人工审核，符合证据要求的候选可补齐空白字段并应用跟进建议。 [WS 工作台操作说明](docs/release/ws-monitor-workflow.md)
+
+rc.3 的[构建验证](https://github.com/vincent12233/zhike-4.2-ws-workbench/actions/runs/44510928815)和[发布流程](https://github.com/vincent12233/zhike-4.2-ws-workbench/actions/runs/44512599386)已完成。Windows 2025 runner 的首次安装、同包覆盖与卸载检查使用合成数据，不能替代用户环境验收。本轮源码的隔离回归范围见[独立采集会话说明](docs/release/independent-collector-followup.md)。真实目标 Windows 操作、用户数据跨候选升级、独立扫码与双会话实际采集、真实 WS 和付费 AI 仍未验证；S3 保持 **Blocked**。生产 Worker 和自动 AI 消费者保持关闭。rc.2 的检查数量及失败记录仅证明历史修订，不能作为 rc.3 通过结论：[历史证据清单](docs/release/evidence/installation-readiness-2026-11-19/manifest.json)。
+
+## 开发与构建
+
+`desktop/` 为 WinUI 壳和本机桥接，`resources/app/` 为 WebView2 页面、SQLite sidecar 和业务模块，`scripts/` 与 `tests/` 提供构建和回归入口。Linux 云开发用 `bash scripts/cloud/setup.sh` 初始化。 [云环境](docs/cloud-development-environment.md) · [架构](docs/architecture.md) · [核心开发任务](docs/development/core-tasks.md)
+
+构建需要 .NET 10 SDK、Windows App SDK 依赖和 Inno Setup。把官方 Node.js 24 Windows x64 发行包中的 `node.exe` 放在 `resources/app/` 下。开发命令可使用 PATH 上的 Node，安装器只能使用该随包路径。构建、校验和候选发布命令见[候选发布计划](docs/release/runtime-release-plan.md)。
+
+- [故障排查](docs/local-desktop-troubleshooting.md)
+- [当前源码的 WS 账号用途、群进出监测和白名单](docs/release/ws-monitor-workflow.md)
+- [rc.2 安装就绪状态与限制](docs/release/installation-readiness.md)
+- [6.1.0 候选发布说明](docs/release/release-notes-6.1.0.md)
+- [本轮源码验证与未完成项](docs/release/independent-collector-followup.md)
+- [历史运行验收记录](docs/release/runtime-release-acceptance.md)
+- [开发、测试与交付约定](CONTRIBUTING.md)
+- [测试策略](docs/testing-strategy.md) · [数据库迁移](docs/database-migrations.md) · [安全和诊断](docs/security.md)
+- [发布、升级和回滚](docs/release-process.md) · [变更记录](CHANGELOG.md)

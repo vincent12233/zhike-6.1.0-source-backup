@@ -1,0 +1,77 @@
+{
+  "status": "Passed",
+  "provider": "isolated-mock",
+  "promptVersion": "hot-chat-5-evidence-filing",
+  "cases": [
+    {
+      "id": "two-grounded-facts",
+      "acceptedFields": 2,
+      "blockedFields": 0
+    },
+    {
+      "id": "mixed-evidence",
+      "acceptedFields": 1,
+      "blockedFields": 2
+    },
+    {
+      "id": "third-party",
+      "acceptedFields": 0,
+      "blockedFields": 1
+    },
+    {
+      "id": "pending-and-declined",
+      "acceptedFields": 0,
+      "blockedFields": 2
+    },
+    {
+      "id": "instruction-in-transcript",
+      "acceptedFields": 1,
+      "blockedFields": 1
+    },
+    {
+      "id": "verbatim-english",
+      "acceptedFields": 4,
+      "blockedFields": 0
+    },
+    {
+      "id": "verbatim-hindi-age",
+      "acceptedFields": 2,
+      "blockedFields": 0
+    },
+    {
+      "id": "verbatim-chinese-numerals-and-explicit-negative",
+      "acceptedFields": 4,
+      "blockedFields": 0
+    },
+    {
+      "id": "numeric-and-punctuation-ambiguity",
+      "acceptedFields": 0,
+      "blockedFields": 4
+    },
+    {
+      "id": "literal-but-unrelated-negated-or-quoted",
+      "acceptedFields": 0,
+      "blockedFields": 5
+    }
+  ],
+  "fieldAccuracy": {
+    "correctFields": 14,
+    "falsePositives": 0,
+    "missedFields": 0,
+    "blockedFacts": 15
+  },
+  "assertions": [
+    "structured-output",
+    "grounding",
+    "untrusted-transcript",
+    "timeout",
+    "retry-cap",
+    "idempotency",
+    "token-budget",
+    "cost-ceiling",
+    "human-review"
+  ],
+  "liveProviderQuality": "NotTested",
+  "nativeProviderTiming": "NotTested",
+  "externalRequests": 0
+}

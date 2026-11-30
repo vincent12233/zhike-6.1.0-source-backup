@@ -1,0 +1,345 @@
+{
+  "note": "Synthetic Linux Chromium plus the real local Sidecar. Source commits and hashes identify the measured adapter and server.",
+  "base": {
+    "sourceCommit": "e23ea8c3b1e077cbdd5c14dba3be666c98043856",
+    "adapterSha256": "ee90f9200d7a910dd8537063c13045cf0aea39266849b04dd306cffd66dba700",
+    "sidecarSha256": "96ca9d01f1a0539428207102e4f69e579b74a20d28213299e97ba28a35074e2d",
+    "environment": {
+      "platform": "linux",
+      "architecture": "x64",
+      "logicalCpuAvailable": 4,
+      "node": "v24.22.3",
+      "chromium": "156.0.8078.79",
+      "playwright": "1.62.1"
+    },
+    "workload": {
+      "groupCount": 320,
+      "accounts": 2,
+      "independentBrowserContexts": true,
+      "closedChats": true,
+      "sidecar": "temporary SQLite",
+      "ingress": "direct test relay reproduces native authority, scan, commit and receipt ack"
+    },
+    "first": {
+      "wallMs": 1734.21,
+      "accountTimings": [
+        {
+          "firstResultMs": 275.23,
+          "batchReadyMs": 1517.56,
+          "receiptMs": 1705.68,
+          "rowsSent": 320,
+          "adapters": [],
+          "writeRequestMs": {
+            "samples": 2,
+            "p50": 24.98,
+            "p95": 53.39,
+            "max": 53.39
+          },
+          "authorityMs": 23.95,
+          "registerScanMs": 3.04,
+          "clickToPaintMs": 27.1,
+          "frameGapMs": {
+            "samples": 99,
+            "p50": 16.7,
+            "p95": 16.8,
+            "max": 100
+          }
+        },
+        {
+          "firstResultMs": 269.73,
+          "batchReadyMs": 1429.3,
+          "receiptMs": 1633.58,
+          "rowsSent": 320,
+          "adapters": [],
+          "writeRequestMs": {
+            "samples": 2,
+            "p50": 34.14,
+            "p95": 61.38,
+            "max": 61.38
+          },
+          "authorityMs": 5.69,
+          "registerScanMs": 6.18,
+          "clickToPaintMs": 25.9,
+          "frameGapMs": {
+            "samples": 98,
+            "p50": 16.7,
+            "p95": 16.8,
+            "max": 33.4
+          }
+        }
+      ],
+      "resourceSamples": 13,
+      "missedResourceSamples": 0,
+      "chromium": {
+        "cpuSeconds": 1.38,
+        "sampledRssSumPeakKib": 720776,
+        "rendererProcesses": 5
+      },
+      "sidecar": {
+        "cpuSeconds": 0.14,
+        "sampledPeakRssKib": 78956,
+        "processStorageWriteBytes": 782336
+      }
+    },
+    "incremental": {
+      "wallMs": 1097.89,
+      "accountTimings": [
+        {
+          "batchReadyMs": 364.13,
+          "receiptMs": 383.39,
+          "rowsSent": 13,
+          "adapters": [],
+          "writeRequestMs": {
+            "samples": 1,
+            "p50": 7.18,
+            "p95": 7.18,
+            "max": 7.18
+          },
+          "frameGapMs": {
+            "samples": 23,
+            "p50": 16.7,
+            "p95": 16.8,
+            "max": 16.8
+          },
+          "unchangedPackets": 0
+        },
+        {
+          "batchReadyMs": 363.91,
+          "receiptMs": 378.78,
+          "rowsSent": 13,
+          "adapters": [],
+          "writeRequestMs": {
+            "samples": 1,
+            "p50": 3.31,
+            "p95": 3.31,
+            "max": 3.31
+          },
+          "frameGapMs": {
+            "samples": 23,
+            "p50": 16.7,
+            "p95": 16.7,
+            "max": 16.8
+          },
+          "unchangedPackets": 0
+        }
+      ],
+      "resourceSamples": 9,
+      "missedResourceSamples": 0,
+      "chromium": {
+        "cpuSeconds": 0.08,
+        "sampledRssSumPeakKib": 721940,
+        "rendererProcesses": 5
+      },
+      "sidecar": {
+        "cpuSeconds": 0.01,
+        "sampledPeakRssKib": 80116,
+        "processStorageWriteBytes": 180224
+      }
+    },
+    "sqlite": {
+      "before": {
+        "catalogRows": 0,
+        "receiptRows": 0,
+        "customerRows": 0,
+        "schemaVersion": 27,
+        "walBytes": 914672
+      },
+      "afterFirst": {
+        "catalogRows": 640,
+        "receiptRows": 4,
+        "customerRows": 0,
+        "schemaVersion": 27,
+        "walBytes": 1660392
+      },
+      "afterWarm": {
+        "catalogRows": 640,
+        "receiptRows": 6,
+        "customerRows": 0,
+        "schemaVersion": 27,
+        "walBytes": 1763392
+      },
+      "afterIncremental": {
+        "catalogRows": 642,
+        "receiptRows": 8,
+        "customerRows": 0,
+        "schemaVersion": 27,
+        "walBytes": 1928192
+      }
+    }
+  },
+  "adaptive": {
+    "sourceCommit": "835ba0ddc9c962cd55d739ed720e52787d353daa",
+    "adapterSha256": "b96912e46b96ff9fbff46803c5f378ea0cafaf3ecf72a0a41b4ad486fdf31709",
+    "sidecarSha256": "16bd898296510a81f13cb159f76f6141e0f2898c609dbce82518e0514d382b57",
+    "environment": {
+      "platform": "linux",
+      "architecture": "x64",
+      "logicalCpuAvailable": 4,
+      "node": "v24.22.3",
+      "chromium": "156.0.8078.79",
+      "playwright": "1.62.1"
+    },
+    "workload": {
+      "groupCount": 320,
+      "accounts": 2,
+      "independentBrowserContexts": true,
+      "closedChats": true,
+      "sidecar": "temporary SQLite",
+      "ingress": "direct test relay reproduces native authority, scan, commit and receipt ack"
+    },
+    "first": {
+      "wallMs": 1743.16,
+      "accountTimings": [
+        {
+          "firstResultMs": 266.34,
+          "batchReadyMs": 1438.65,
+          "receiptMs": 1664.44,
+          "rowsSent": 320,
+          "adapters": [
+            "web-dom-controls"
+          ],
+          "writeRequestMs": {
+            "samples": 2,
+            "p50": 15.17,
+            "p95": 53.79,
+            "max": 53.79
+          },
+          "authorityMs": 8.51,
+          "registerScanMs": 4.01,
+          "clickToPaintMs": 19.5,
+          "frameGapMs": {
+            "samples": 99,
+            "p50": 16.7,
+            "p95": 16.8,
+            "max": 49.9
+          }
+        },
+        {
+          "firstResultMs": 269.01,
+          "batchReadyMs": 1584.36,
+          "receiptMs": 1722.98,
+          "rowsSent": 320,
+          "adapters": [
+            "web-dom-controls"
+          ],
+          "writeRequestMs": {
+            "samples": 2,
+            "p50": 13.62,
+            "p95": 43.73,
+            "max": 43.73
+          },
+          "authorityMs": 5.01,
+          "registerScanMs": 12.84,
+          "clickToPaintMs": 18,
+          "frameGapMs": {
+            "samples": 99,
+            "p50": 16.7,
+            "p95": 16.8,
+            "max": 100
+          }
+        }
+      ],
+      "resourceSamples": 13,
+      "missedResourceSamples": 0,
+      "chromium": {
+        "cpuSeconds": 1.34,
+        "sampledRssSumPeakKib": 725004,
+        "rendererProcesses": 5
+      },
+      "sidecar": {
+        "cpuSeconds": 0.1,
+        "sampledPeakRssKib": 70160,
+        "processStorageWriteBytes": 1499136
+      }
+    },
+    "incremental": {
+      "wallMs": 1175.94,
+      "accountTimings": [
+        {
+          "batchReadyMs": 457.81,
+          "receiptMs": 468.77,
+          "rowsSent": 2,
+          "adapters": [
+            "web-dom-incremental-list"
+          ],
+          "writeRequestMs": {
+            "samples": 1,
+            "p50": 5.35,
+            "p95": 5.35,
+            "max": 5.35
+          },
+          "frameGapMs": {
+            "samples": 29,
+            "p50": 16.7,
+            "p95": 16.7,
+            "max": 16.8
+          },
+          "unchangedPackets": 0
+        },
+        {
+          "batchReadyMs": 457.06,
+          "receiptMs": 465.74,
+          "rowsSent": 2,
+          "adapters": [
+            "web-dom-incremental-list"
+          ],
+          "writeRequestMs": {
+            "samples": 1,
+            "p50": 3.52,
+            "p95": 3.52,
+            "max": 3.52
+          },
+          "frameGapMs": {
+            "samples": 28,
+            "p50": 16.7,
+            "p95": 16.8,
+            "max": 16.8
+          },
+          "unchangedPackets": 0
+        }
+      ],
+      "resourceSamples": 9,
+      "missedResourceSamples": 0,
+      "chromium": {
+        "cpuSeconds": 0.11,
+        "sampledRssSumPeakKib": 725968,
+        "rendererProcesses": 5
+      },
+      "sidecar": {
+        "cpuSeconds": 0.02,
+        "sampledPeakRssKib": 72216,
+        "processStorageWriteBytes": 208896
+      }
+    },
+    "sqlite": {
+      "before": {
+        "catalogRows": 0,
+        "receiptRows": 0,
+        "customerRows": 0,
+        "schemaVersion": 28,
+        "walBytes": 931152
+      },
+      "afterFirst": {
+        "catalogRows": 640,
+        "receiptRows": 4,
+        "customerRows": 0,
+        "schemaVersion": 28,
+        "walBytes": 2175392
+      },
+      "afterWarm": {
+        "catalogRows": 640,
+        "receiptRows": 6,
+        "customerRows": 0,
+        "schemaVersion": 28,
+        "walBytes": 2294872
+      },
+      "afterIncremental": {
+        "catalogRows": 642,
+        "receiptRows": 8,
+        "customerRows": 0,
+        "schemaVersion": 28,
+        "walBytes": 2488512
+      }
+    }
+  }
+}

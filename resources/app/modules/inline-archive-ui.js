@@ -1,0 +1,185 @@
+(() => {
+  const api='/api/ws/account-archive';
+  let selected='', preferred='';
+  const el=(tag,text)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=text;return node;};
+  function button(text,action,id){
+    const node=el('button',text);node.type='button';node.className='btn small';node.dataset.archiveAction=action;node.dataset.account=id;return node;
+  }
+  class InlineArchive extends HTMLElement {
+    connectedCallback(){
+      if(this.querySelector('[data-detail]')){void this.update();return;}
+      this.innerHTML='<section class="ws-workspace-card zk-surface"><h3>账号级私聊采集</h3><p>账号授权后自动补采历史、接收新消息，并按私聊问答补齐已有客户的空字段。</p><p role="status"></p><table class="data-table"><thead><tr><th>普通 WS 账号</th><th>状态</th><th>会话 / 消息</th><th>已补字段</th><th>操作</th></tr></thead><tbody></tbody></table><div data-detail></div></section>';
+      this.onclick=event=>{
+        const b=event.target.closest('button[data-archive-action]');
+        if(!b || !this.contains(b) || this.commandPending)return;
+        selected=b.dataset.account;
+        if(b.dataset.archiveAction==='view'){preferred='';void this.update();return;}
+        if(b.dataset.archiveAction==='enable' && !window.confirm('授权此账号在本机自动采集全部私聊，并依据私聊问答补齐已匹配客户的空字段？已开启生产 AI 时，匹配客户的文字将交给配置的模型服务商。下次启动将自动续采。'))return;
+        void this.update({action:b.dataset.archiveAction,accountId:selected,archiveId:preferred,consent:true});
+      };
+      this.onchange=event=>{if(event.target.matches('[data-archive-choice]'))preferred=event.target.value;};
+      void this.update();
+    }
+    disconnectedCallback(){clearTimeout(this.timer);}
+    async update(command){
+      if(!this.isConnected || this.commandPending)return;
+      const request=this.request={};
+      this.commandPending=Boolean(command);
+      if(command)for(const control of this.querySelectorAll('button[data-archive-action]'))control.disabled=true;
+      clearTimeout(this.timer);
+      try{
+        const res=await fetch(api+(command?'':'?accountId='+encodeURIComponent(selected)),command?
+          {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(command)}:{cache:'no-store'});
+        const data=await res.json();
+        if(!this.isConnected || this.request!==request)return;
+        if(!res.ok)throw Error(data.error||'读取采集状态失败');
+        const snapshot=JSON.stringify(data);
+        if(this.last!==snapshot || this.lastSelected!==selected){
+          this.show(data);
+          this.last=snapshot;
+          this.lastSelected=selected;
+        }
+        this.querySelector('[role=status]').textContent=data.accounts.length?'':'请先添加一个普通 WS 账号。';
+      }catch(error){
+        if(this.isConnected && this.request===request)this.querySelector('[role=status]').textContent=error.message;
+      }finally{
+        if(this.request===request){
+          this.commandPending=false;
+          if(this.isConnected){
+            if(command)for(const control of this.querySelectorAll('button[data-archive-action]'))control.disabled=false;
+            this.timer=setTimeout(()=>this.update(),2500);
+          }
+        }
+      }
+    }
+    show({accounts,archives}){
+      const body=this.querySelector('tbody');
+      body.replaceChildren();
+      const account=accounts.find(a=>a.id===selected)||accounts[0];
+      if(account && selected!==account.id){selected=account.id;preferred='';}
+      for(const a of accounts){
+        const tr=el('tr');
+        for(const text of [a.name,a.phase,a.chats+' / '+a.saved,String(a.filing.filled??0)])tr.append(el('td',text));
+        const actions=el('td');actions.append(button('查看', 'view',a.id));
+        if(a.enabled)actions.append(button('停止自动采集','stop',a.id));
+        else if(a.id===selected)actions.append(button('授权自动采集','enable',a.id));
+        tr.append(actions);body.append(tr);
+      }
+      const detail=this.querySelector('[data-detail]');
+      const open=detail.querySelector('details')?.open;
+      detail.replaceChildren();
+      if(!account)return;
+      detail.append(el('h4',account.name));
+      if(!account.enabled && archives.length && !account.saved){
+        const label=el('label','关联设备 '),select=el('select');
+        select.dataset.archiveChoice='';select.add(new Option('新设备扫码',''));
+        for(const a of archives)select.add(new Option(a.label,a.id));
+        select.value=preferred;label.append(select);detail.append(label);
+      }
+      if(account.qr){const img=el('img');img.width=224;img.height=224;img.alt='使用此账号的 WhatsApp 扫码';img.src=account.qr;detail.append(img);}
+      const f=account.filing;
+      if(f.error)detail.append(el('p',f.error));
+      else if(f.matched!==undefined)detail.append(el('p','已补字段 '+f.filled+' · 未匹配或身份冲突 '+f.unmatched+' · 已有值或已锁定 '+f.protected));
+      if(f.recent?.length){
+        const history=el('div');history.append(el('h4','最近自动补齐'));
+        const labels={age:'年龄',city:'所在城市',occupation:'职业',investor:'是否投资者',investment_years:'投资年数',preferred_name:'称呼',gender:'性别',work_context:'工作情况',holdings:'持仓',investment_habits:'投资习惯',investment_preferences:'投资偏好',family_context:'家庭状况',life_interests:'生活兴趣',future_plans:'未来规划'};
+        for(const item of f.recent){
+          const v=JSON.parse(item.value);
+          const entry=el('div');entry.append(el('strong',(item.name||'客户')+' · '+(labels[item.field]||item.field)+' · '+(v===true?'是':v===false?'否':v)));
+          entry.append(el('p',item.evidence));history.append(entry);
+        }
+        detail.append(history);
+      }
+      const list=el('details');list.open=!!open;list.append(el('summary','逐会话采集结果'));
+      const table=el('table');table.className='data-table';
+      const header=el('tr');for(const h of ['私聊','已入库','最早消息（本地时间）','历史覆盖'])header.append(el('th',h));
+      table.append(header);
+      for(const chat of account.details||[]){
+        const tr=el('tr');for(const s of [chat.chat,String(chat.saved),chat.oldestUTC?new Date(chat.oldestUTC).toLocaleString():'—',chat.coverage])tr.append(el('td',s));table.append(tr);
+      }
+      list.append(table);detail.append(list);
+    }
+  }
+  const providerApi=api+'/provider';
+  let modelState={},runtimeNote='',counts=null,nextTimer,working=false;
+  async function provider(action,body={}){
+    const response=await fetch(providerApi,action?{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({action,...body})}:{cache:'no-store'});
+    if(!response.ok)throw Error('模型服务状态暂不可用');
+    return response.json();
+  }
+  function redraw(){
+    document.querySelectorAll('zhike-archive-ai,zhike-archive-status').forEach(node=>node.draw());
+  }
+  async function consume(){
+    if(working)return;
+    working=true;
+    let delay=12000;
+    try{
+      modelState=await provider();
+      runtimeNote='';
+      if(modelState.enabled){
+        const bridge=window.zhikeAI;
+        const ready=await bridge?.status?.();
+        if(!ready?.configured || !bridge?.request)runtimeNote='等待在 AI 设置中配置服务商';
+        else{
+          const job=await provider('claim');
+          if(job.token){
+            modelState.processing=true;redraw();
+            let output;
+            try{
+              const prompt=window.ZhikeWsCore.buildArchiveProfilePrompt(job.turns);
+              const result=await bridge.request({assistantMode:'operations',analysisDepth:'standard',input:prompt,
+                context:{feature:'account-archive-profile'}});
+              output=result.text;
+            }finally{
+              await provider('finish',{token:job.token,output,failed:!output});
+            }
+            modelState=await provider();
+            delay=2000;
+          }
+        }
+      }
+    }catch{runtimeNote='模型服务暂不可用，采集继续';}
+    finally{
+      working=false;redraw();clearTimeout(nextTimer);nextTimer=setTimeout(consume,delay);
+    }
+  }
+  class ArchiveAi extends HTMLElement{
+    connectedCallback(){this.className='ws-workspace-card zk-surface';this.draw();}
+    draw(){
+      this.replaceChildren(el('h3','账号级私聊 · 生产 AI'));
+      const label=modelState.enabled===undefined?'正在读取状态':modelState.enabled?(runtimeNote||modelState.notice||(modelState.processing?'正在分析':'已开启，等待已匹配私聊')):'未开启';
+      this.append(el('p',label));
+      if(modelState.enabled!==undefined){
+        this.append(el('p','已完成 '+modelState.batches+' 批 · 达到重试上限 '+modelState.failed+' 项'));
+        const toggle=el('button',modelState.enabled?'关闭生产 AI':'开启生产 AI');toggle.className='btn small';
+        toggle.onclick=async()=>{
+          const enabled=!modelState.enabled;
+          if(enabled && !window.confirm('允许当前模型服务商处理已授权且已匹配客户的私聊，并按现有资费计费？'))return;
+          toggle.disabled=true;
+          try{modelState=await provider('consent',{enabled});runtimeNote='';clearTimeout(nextTimer);void consume();}
+          catch{runtimeNote='保存生产 AI 授权失败';}
+          this.draw();
+        };
+        this.append(toggle);
+      }
+    }
+  }
+  class ArchiveStatus extends HTMLElement{
+    connectedCallback(){this.refresh();}
+    disconnectedCallback(){clearTimeout(this.timer);}
+    draw(){this.textContent=counts===null?'正在读取采集状态':counts+' 个账号采集中';}
+    async refresh(){
+      try{const response=await fetch(api,{cache:'no-store'});
+        if(!response.ok)throw Error();
+        counts=(await response.json()).accounts.filter(a=>a.runtimePhase==='online').length;this.draw();
+      }catch{this.textContent='采集状态暂不可用';}
+      if(this.isConnected)this.timer=setTimeout(()=>this.refresh(),10000);
+    }
+  }
+  customElements.define('zhike-archive-ai',ArchiveAi);
+  customElements.define('zhike-archive-status',ArchiveStatus);
+  window.addEventListener('DOMContentLoaded',()=>{nextTimer=setTimeout(consume,2000);},{once:true});
+  customElements.define('zhike-inline-archive',InlineArchive);
+})();

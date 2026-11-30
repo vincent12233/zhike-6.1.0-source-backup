@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);S5_QA_ISOLATED</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3719.77" />
+    <Compile Include="../../src/Zhike.Desktop/Services/S5GitHubChannelSource.cs" Link="S5GitHubChannelSource.cs" />
+    <Compile Include="../../src/Zhike.Desktop/Services/S5QaUpdateDownloadGate.cs" Link="S5QaUpdateDownloadGate.cs" />
+    <Compile Include="../../src/Zhike.Desktop/Services/S5QaUpdateNavigation.cs" Link="S5QaUpdateNavigation.cs" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,173 @@
+{
+  "status": "Passed",
+  "measuredAt": "2026-11-26T18:12:42.937Z",
+  "runtime": {
+    "platform": "linux",
+    "architecture": "x64",
+    "node": "v24.22.3",
+    "logicalCpuAvailable": 4
+  },
+  "workload": "offline synthetic data",
+  "sqlite": {
+    "stage": 5,
+    "status": "Passed",
+    "scope": "synthetic SQLite queries only",
+    "counts": {
+      "accounts": 4,
+      "groups": 2000,
+      "members": 20000,
+      "messages": 50000,
+      "jobs": 10000,
+      "evidence": 10000,
+      "suggestions": 10000,
+      "audit": 20000
+    },
+    "migrationMs": 105.3,
+    "seedMs": 1178,
+    "seedRowsPerSecond": 103564.8,
+    "rssBeforeBytes": 31404032,
+    "rssAfterBytes": 71327744,
+    "rssDeltaBytes": 39923712,
+    "cpuUserMs": 1195.133,
+    "cpuSystemMs": 606.429,
+    "measurements": [
+      {
+        "name": "group-page",
+        "rows": 100,
+        "repetitions": 100,
+        "p50Ms": 0.186,
+        "p95Ms": 0.369,
+        "maxMs": 1.382,
+        "plan": [
+          "SEARCH ws_group_catalog USING INDEX idx_ws_group_catalog_account_status (account_id=? AND status=?)"
+        ]
+      },
+      {
+        "name": "member-page",
+        "rows": 10,
+        "repetitions": 100,
+        "p50Ms": 0.032,
+        "p95Ms": 0.095,
+        "maxMs": 0.162,
+        "plan": [
+          "SEARCH ws_group_members USING INDEX idx_ws_group_members_account_group_status (account_id=? AND group_jid=? AND status=?)"
+        ]
+      },
+      {
+        "name": "message-page",
+        "rows": 25,
+        "repetitions": 100,
+        "p50Ms": 0.06,
+        "p95Ms": 0.136,
+        "maxMs": 0.263,
+        "plan": [
+          "SEARCH ws_group_messages USING INDEX idx_ws_group_messages_scope (account_id=? AND group_jid=?)"
+        ]
+      },
+      {
+        "name": "ai-queue-page",
+        "rows": 100,
+        "repetitions": 100,
+        "p50Ms": 0.299,
+        "p95Ms": 0.448,
+        "maxMs": 0.55,
+        "plan": [
+          "SEARCH ai_jobs USING INDEX idx_ai_jobs_pipeline_claim (account_id=? AND status=?)"
+        ]
+      },
+      {
+        "name": "crm-review-page",
+        "rows": 100,
+        "repetitions": 100,
+        "p50Ms": 0.33,
+        "p95Ms": 1.61,
+        "maxMs": 9.169,
+        "plan": [
+          "SEARCH ai_crm_suggestions USING INDEX idx_ai_crm_suggestions_review (account_id=? AND verification_status=?)"
+        ]
+      },
+      {
+        "name": "evidence-detail",
+        "rows": 1,
+        "repetitions": 100,
+        "p50Ms": 0.015,
+        "p95Ms": 0.032,
+        "maxMs": 0.28,
+        "plan": [
+          "SEARCH ai_job_evidence USING INDEX idx_ai_job_evidence_job (account_id=? AND job_id=?)"
+        ]
+      },
+      {
+        "name": "audit-detail",
+        "rows": 2,
+        "repetitions": 100,
+        "p50Ms": 0.013,
+        "p95Ms": 0.039,
+        "maxMs": 0.384,
+        "plan": [
+          "SEARCH ai_task_audit USING INDEX idx_ai_task_audit_job (account_id=? AND job_id=?)"
+        ]
+      }
+    ],
+    "winUiFrameTime": "NotTested",
+    "workerThroughput": "NotTested",
+    "productionDatabaseOpened": false
+  },
+  "sidecar": {
+    "schemaVersion": 30,
+    "coldStartupMs": 177.4,
+    "crashRecoveryMs": 211.66,
+    "accountCount": 4,
+    "customerCount": 10000,
+    "observationSeconds": 15.09,
+    "bulkWriteMs": 147.08,
+    "bulkRowsPerSecond": 67991.16,
+    "resources": {
+      "rssAtObservationStartKib": 89452,
+      "rssAtObservationEndKib": 92500,
+      "processLifetimePeakRssKib": 94080,
+      "cpuTimeDuringObservationMs": 240
+    },
+    "readLatency": {
+      "/api/health": {
+        "samples": 146,
+        "p50Ms": 1.25,
+        "p95Ms": 2.35,
+        "maxMs": 5.28
+      },
+      "/api/state/version": {
+        "samples": 146,
+        "p50Ms": 0.68,
+        "p95Ms": 1.29,
+        "maxMs": 3.79
+      },
+      "/api/ws/ai-jobs?limit=50&accountId=perf-account-0": {
+        "samples": 146,
+        "p50Ms": 0.81,
+        "p95Ms": 1.42,
+        "maxMs": 6.8
+      }
+    },
+    "dataRestoredAfterCrash": true
+  },
+  "uiLogic": [
+    {
+      "path": "tests/performance-scale.test.cjs",
+      "output": "performance 10000: index=75.0ms search=9.0ms\nperformance 50000: index=428.3ms search=26.7ms\nperformance-scale: 10k/50k synthetic search and pagination pass"
+    },
+    {
+      "path": "tests/customer-list-performance-contract.test.cjs",
+      "output": "customer list performance: 50k build=43.6ms, 200 cached pages=0.1ms, filter=4.3ms"
+    },
+    {
+      "path": "tests/analytics-performance-contract.test.cjs",
+      "output": "analytics performance: 50k x 3 dimensions aggregated in 10.7 ms"
+    }
+  ],
+  "unmeasured": {
+    "winUiColdStartupAndInputLatency": "NotTested",
+    "workerCpuAndMemory": "NotTested",
+    "webView2MemoryAndMultiAccountNativeResources": "NotTested",
+    "prolongedNativeSoak": "NotTested"
+  }
+}

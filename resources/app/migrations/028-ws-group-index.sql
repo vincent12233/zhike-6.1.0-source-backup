@@ -1,0 +1,23 @@
+-- Canonical V3 S5 ledger. Verified discovery is local evidence and cannot
+-- be reconstructed from older directories, manual targets or portable rows.
+CREATE TABLE ws_group_index (
+  account_id TEXT NOT NULL,
+  group_jid TEXT NOT NULL,
+  verified_name TEXT NOT NULL DEFAULT '',
+  operator_alias TEXT NOT NULL DEFAULT '',
+  aliases_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(aliases_json) AND json_type(aliases_json)='array' AND json_array_length(aliases_json) <= 16),
+  first_verified_at TEXT NOT NULL,
+  last_verified_at TEXT NOT NULL CHECK(last_verified_at >= first_verified_at),
+  scan_ordinal INTEGER NOT NULL CHECK(scan_ordinal > 0),
+  name_scan_ordinal INTEGER NOT NULL CHECK(name_scan_ordinal BETWEEN 0 AND scan_ordinal),
+  evidence_source TEXT NOT NULL CHECK(evidence_source IN ('native-catalog','web-dom-controls','web-dom-group-search','web-dom-visible-list','web-dom-opened-group','web-dom-incremental-list')),
+  identity_evidence TEXT NOT NULL CHECK(identity_evidence IN ('','owned-row-jid','owned-row-envelope','scoped-preview-envelope','opened-pane-jid','selected-row-pane')),
+  adapter_version INTEGER NOT NULL CHECK(adapter_version IN (0,1)),
+  coverage TEXT NOT NULL,
+  completeness TEXT NOT NULL CHECK(completeness IN ('partial','bounded-scan-complete')),
+  anomaly TEXT NOT NULL CHECK(anomaly IN ('','title-conflict','list-limit','scan-interrupted')),
+  PRIMARY KEY(account_id, group_jid),
+  FOREIGN KEY(account_id, group_jid) REFERENCES ws_group_catalog(account_id, group_jid) ON DELETE CASCADE
+) STRICT;
+
+CREATE INDEX idx_ws_group_index_account_scan ON ws_group_index(account_id, scan_ordinal DESC);

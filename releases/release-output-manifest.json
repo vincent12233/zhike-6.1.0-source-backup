@@ -1,0 +1,9 @@
+﻿{
+    "product":  "Zhike Desktop",
+    "version":  "6.0.3",
+    "installer":  "知客-6.0.3-WinUI桌面版.exe",
+    "sha256":  "F4814012CF8463327931CA1C23D066314E1AA302D8A7E4427C2EDEAEE01291F9",
+    "bytes":  114131976,
+    "releaseGate":  "passed",
+    "generatedAtUtc":  "2026-11-15T13:02:27.7132048Z"
+}

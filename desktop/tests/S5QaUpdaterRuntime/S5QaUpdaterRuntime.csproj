@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);S5_QA_ISOLATED</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Zhike.Desktop/Services/S5QaRuntime.cs" Link="S5QaRuntime.cs" />
+    <Compile Include="../../src/Zhike.Desktop/Services/S5QaUpdateVerifier.cs" Link="S5QaUpdateVerifier.cs" />
+    <Compile Include="../../src/Zhike.Desktop/Services/S5QaUpdateStaging.cs" Link="S5QaUpdateStaging.cs" />
+    <Compile Include="../../src/Zhike.Desktop/Services/S5QaUpdateDownloadGate.cs" Link="S5QaUpdateDownloadGate.cs" />
+  </ItemGroup>
+</Project>

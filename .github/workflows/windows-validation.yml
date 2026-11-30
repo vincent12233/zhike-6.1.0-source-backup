@@ -1,0 +1,678 @@
+name: Windows installer and isolated WS validation
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      installer_delivery:
+        description: Request an installer upload or an approved private draft recovery
+        type: choice
+        default: none
+        options:
+          - none
+          - development
+          - required
+          - private_draft
+      expected_source_sha:
+        description: Exact full source commit (required for full regression or required/private delivery)
+        type: string
+      regression_only:
+        description: Run the formal all regression on the private validation branch without packaging
+        type: boolean
+        default: false
+      verified_s3_snapshot:
+        description: Recover the exact S3 snapshot through its pinned verification branch
+        type: boolean
+        default: false
+      s5_qa:
+        description: Build the separately installed Windows test edition with its isolation checks
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  windows:
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      (!inputs.regression_only &&
+       (inputs.installer_delivery != 'private_draft' ||
+        github.repository != 'vincent12233/zhike-4.2-ws-workbench' ||
+        github.ref != 'refs/heads/codex/zhike61-v3-validation' ||
+        !github.event.repository.private))
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps: &windows_validation_steps
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: checkout
+        with:
+          persist-credentials: false
+          ref: ${{ github.job == 'windows_recovery' && inputs.verified_s3_snapshot && 'aaffedfe205b1f8a504e282f67d87ccde2d0d82f' || github.sha }}
+      - name: Check selected installer source
+        id: source
+        shell: pwsh
+        env:
+          DELIVERY: ${{ inputs.installer_delivery || 'none' }}
+          EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
+          RECOVER_S3: ${{ inputs.verified_s3_snapshot }}
+          S5_QA: ${{ inputs.s5_qa }}
+          VALIDATION_JOB: ${{ github.job }}
+        run: |
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cnotmatch '^[0-9a-f]{40}$') { throw 'Source provenance is unavailable.' }
+          if ($env:DELIVERY -eq 'private_draft' -and $env:VALIDATION_JOB -ne 'windows_recovery') {
+            throw 'Private draft recovery requires the approved private validation branch.'
+          }
+          if ($env:RECOVER_S3 -eq 'true' -and $env:DELIVERY -ne 'private_draft') { throw 'The S3 snapshot is reserved for private draft recovery.' }
+          if ($env:S5_QA -eq 'true' -and ($env:DELIVERY -ne 'private_draft' -or $env:RECOVER_S3 -eq 'true')) {
+            throw 'The S5 test edition requires private draft delivery of the current validation source.'
+          }
+          if ($env:DELIVERY -in @('required', 'private_draft') -and $env:EXPECTED_SOURCE_SHA -cne $head) {
+            throw 'Required delivery must name the exact checked-out source commit.'
+          }
+          if ($env:EXPECTED_SOURCE_SHA -and $env:EXPECTED_SOURCE_SHA -cne $head) { throw 'The requested source differs from checkout.' }
+          "sha=$head" >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 10.0.100
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.22.1
+      - name: Read the candidate version
+        id: version
+        shell: pwsh
+        env:
+          S5_QA: ${{ inputs.s5_qa }}
+        run: |
+          $version = (Get-Content resources/app/package.json -Raw | ConvertFrom-Json).version
+          if ($version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Invalid application version.' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "ZHIKE_BUILD_VERSION=$version" >> $env:GITHUB_ENV
+          if ($env:S5_QA -eq 'true') {
+            "ZHIKE_DISTRIBUTION=s5-qa" >> $env:GITHUB_ENV
+            "ZHIKE_BUNDLE_STAGE=work/s5-qa/bundle/zhike-winui-s5-qa-$version-win-x64" >> $env:GITHUB_ENV
+            "ZHIKE_INSTALLER_STAGE=work/s5-qa/installer" >> $env:GITHUB_ENV
+            "ZHIKE_INSTALLER_EVIDENCE=work/s5-qa/evidence" >> $env:GITHUB_ENV
+            "ZHIKE_INSTALLER_ASSET=zhike-$version-s5-qa-win-x64-setup.exe" >> $env:GITHUB_ENV
+          } else {
+            "ZHIKE_DISTRIBUTION=standard" >> $env:GITHUB_ENV
+            "ZHIKE_BUNDLE_STAGE=work/winui-bundle/zhike-winui-$version-win-x64" >> $env:GITHUB_ENV
+            "ZHIKE_INSTALLER_STAGE=work/candidate-installer" >> $env:GITHUB_ENV
+            "ZHIKE_INSTALLER_EVIDENCE=work/installer-smoke" >> $env:GITHUB_ENV
+            "ZHIKE_INSTALLER_ASSET=zhike-$version-win-x64-setup.exe" >> $env:GITHUB_ENV
+          }
+      - name: Build the production WinUI application
+        id: build
+        shell: pwsh
+        run: |
+          $project = 'desktop/src/Zhike.Desktop/Zhike.Desktop.csproj'
+          dotnet restore $project -r win-x64 -p:Platform=x64 -p:PlatformTarget=x64 -p:NuGetAudit=true -p:NuGetAuditMode=all '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build $project -c Release -r win-x64 -p:Platform=x64 -p:PlatformTarget=x64 --no-restore --nologo
+      - name: Validate isolated WS, SQLite and sidecar behavior
+        id: regression
+        shell: pwsh
+        env:
+          RECOVER_S3: ${{ inputs.verified_s3_snapshot }}
+        run: |
+          $env:ZHIKE_TEST_NODE = (Get-Command node).Source
+          $env:ZHIKE_TEST_DOTNET = (Get-Command dotnet).Source
+          $tests = @(
+            'tests/desktop-startup-contract.test.cjs',
+            'desktop/tests/WsPresentationRuntimeTests.cjs',
+            'desktop/tests/WsRouteVisibilityRuntimeTests.cjs',
+            'tests/ws-dedicated-monitor-workflow.test.cjs',
+            'tests/rd02-authenticated-profile-boundary.test.cjs',
+            'tests/ws-independent-collector-runtime.test.cjs',
+            'tests/delivery-rd02-ws-capability.test.cjs',
+            'tests/ws-group-manager-production.test.cjs',
+            'tests/ws-background-isolation.test.cjs',
+            'tests/ws-workbench-security.test.cjs',
+            'tests/desktop-packaging-contract.test.cjs',
+            'tests/release-gate-contract.test.cjs',
+            'tests/legacy-install-retirement.test.cjs',
+            'tests/current-docs-consistency.test.cjs',
+            'scripts/stage1/migration-runner-fresh-atomic.test.cjs',
+            'scripts/stage1/sqlite-fencing-sidecar-integration.test.cjs',
+            'scripts/stage1/sqlite-fencing-coordinator-failure.test.cjs'
+          )
+          if ($env:RECOVER_S3 -ne 'true') {
+            ./tests/installer-smoke-diagnostics.test.ps1
+            $tests += @(
+              'tests/customer-lifecycle-api.test.cjs',
+              'tests/customer-state-audit-api.test.cjs',
+              'tests/customer-merge-api.test.cjs',
+              'tests/customer-merge-ui-runtime.test.cjs',
+              'tests/ws-chat-retention.test.cjs',
+              'tests/ws-capture-ingress-v2.test.cjs',
+              'tests/ws-native-capture-queue-sidecar.test.cjs',
+              'desktop/tests/WsCollectorForegroundIsolationRuntimeTests.cjs',
+              'desktop/tests/WsVisibleCaptureQueueRuntimeTests.cjs',
+              'desktop/tests/WsGroupMonitorConfigurationRuntimeTests.cjs',
+              'desktop/tests/WsBackgroundLifecycleContractTests.cjs',
+              'desktop/tests/WsProcessSessionPoolContractTests.cjs'
+            )
+          }
+          if ($env:ZHIKE_DISTRIBUTION -eq 's5-qa') {
+            $tests += 'desktop/tests/S5QaIsolationContractTests.cjs'
+          }
+          foreach ($test in $tests) {
+            node $test
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Validate Windows Named Pipe, Worker recovery, DPAPI and durable queue
+        id: native
+        shell: pwsh
+        env:
+          RECOVER_S3: ${{ inputs.verified_s3_snapshot }}
+        run: |
+          $pipe = 'scripts/stage1/NamedPipeSecurityRuntime/NamedPipeSecurityRuntime.csproj'
+          $worker = 'scripts/stage1/WorkerSupervisorRuntime/WorkerSupervisorRuntime.csproj'
+          $queue = 'desktop/tests/WsQueuePayloadRuntime/WsQueuePayloadRuntime.csproj'
+          $isolation = 'scripts/stage51/NativeIsolationProbe/NativeIsolationProbe.csproj'
+          $lifecycle = 'scripts/stage2/WorkerRuntimeIntegration/WorkerRuntimeIntegration.csproj'
+          $credentials = 'desktop/tests/AiBridgeCredentialRuntime/AiBridgeCredentialRuntime.csproj'
+          foreach ($project in @($pipe, $worker)) {
+            dotnet build $project -c Release --nologo
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $output = dotnet run --project $project -c Release --no-build
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $result = ($output -join [Environment]::NewLine) | ConvertFrom-Json
+            if ($result.ok -ne $true) { throw "Native validation failed for $project" }
+            if ($project -eq $worker) {
+              if ($result.integrationStatus -ne 'Passed' -or $result.productionWorkerStarted -ne $false -or $result.productionDatabaseOpened -ne $false) {
+                throw 'The isolated Worker integration did not satisfy the native test contract.'
+              }
+              "Worker IPC same-SID integration: $($result.integrationStatus)"
+            } else {
+              if ($result.status -ne 'Passed' -or $result.productionWorker -ne 'NotStarted' -or $result.productionDatabase -ne 'NotOpened') {
+                throw 'The Named Pipe protocol probe did not satisfy the native test contract.'
+              }
+              "Named Pipe same-SID protocol: $($result.status)"
+            }
+          }
+          $lifeOutput = dotnet run --project $lifecycle -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $life = ($lifeOutput | Select-Object -Last 1) | ConvertFrom-Json
+          if ($life.ok -ne $true -or $life.crashRecovered -ne $true -or
+              $life.productionWorkerStarted -ne $false -or $life.productionDatabaseOpened -ne $false) {
+            throw 'Isolated Worker recovery failed.'
+          }
+          foreach ($project in @($queue, $isolation, $credentials)) {
+            dotnet run --project $project -c Release
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if ($env:RECOVER_S3 -ne 'true') {
+            dotnet run --project desktop/tests/WsVisibleIncrementalCaptureRuntime/WsVisibleIncrementalCaptureRuntime.csproj -c Release
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Prepare the official Node runtime and Inno Setup compiler
+        shell: pwsh
+        run: |
+          ./tests/build-tool-discovery.test.ps1
+          Copy-Item (Get-Command node).Source resources/app/node.exe
+          New-Item -ItemType Directory -Force work/tools | Out-Null
+          $installer = Join-Path $PWD 'work/tools/innosetup-7.1.1-x64.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne '8A5A6711C3766A6E5FB74F280BA0E3551E719CE94538D901FDBD1F8F9920B3F0') {
+            throw 'The Inno Setup download does not match its official release digest.'
+          }
+          $compilerDir = Join-Path $PWD 'work/tools/inno'
+          $process = Start-Process $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', ('/DIR="' + $compilerDir + '"')) -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Inno Setup installation failed: $($process.ExitCode)" }
+          $compiler = Join-Path $compilerDir 'ISCC.exe'
+          if (!(Test-Path $compiler) -or !(Test-Path (Join-Path $compilerDir 'Languages/ChineseSimplified.isl'))) {
+            throw 'The compiler or Simplified Chinese installer language is missing.'
+          }
+          "INNO_SETUP_COMPILER=$compiler" >> $env:GITHUB_ENV
+      - name: Build the self-contained release bundle and installer
+        id: package
+        shell: pwsh
+        run: |
+          if ($env:ZHIKE_DISTRIBUTION -eq 's5-qa') {
+            ./scripts/build-winui-bundle.ps1 -Version $env:ZHIKE_BUILD_VERSION -ReleaseGate -S5Qa
+            ./scripts/build-winui-installer.ps1 -AppVersion $env:ZHIKE_BUILD_VERSION -ReleaseGate -S5Qa
+          } else {
+            ./scripts/build-winui-bundle.ps1 -Version $env:ZHIKE_BUILD_VERSION -ReleaseGate
+            ./scripts/build-winui-installer.ps1 -AppVersion $env:ZHIKE_BUILD_VERSION -ReleaseGate -OutputDir (Join-Path $PWD $env:ZHIKE_INSTALLER_STAGE)
+          }
+      - name: Probe the packaged sidecar with an isolated empty database
+        id: sidecar
+        shell: pwsh
+        run: |
+          $probe = 'scripts/stage51/NativeReadinessProbe/NativeReadinessProbe.csproj'
+          dotnet build $probe -c Release --nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:HTTP_PROXY = 'http://127.0.0.1:1'
+          Remove-Item Env:NO_PROXY -ErrorAction SilentlyContinue
+          dotnet run --no-build --project $probe -c Release -- (Join-Path $env:ZHIKE_BUNDLE_STAGE 'resources/app') | Tee-Object -FilePath (Join-Path $env:ZHIKE_INSTALLER_STAGE 'sidecar-readiness.txt')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify install, installed workbench startup and uninstall
+        id: smoke
+        shell: pwsh
+        env:
+          RECOVER_S3: ${{ inputs.verified_s3_snapshot }}
+        run: |
+          $runtimeKeys = @('HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'HKLM:\Software\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}')
+          $runtime = $runtimeKeys | ForEach-Object { Get-ItemProperty $_ -ErrorAction SilentlyContinue } | Where-Object { $_.pv -match '^\d+\.\d+\.\d+\.\d+$' -and [Version]$_.pv -gt [Version]'0.0.0.0' }
+          if (!$runtime) {
+            $bootstrapper = Join-Path $PWD 'work/tools/MicrosoftEdgeWebview2Setup.exe'
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $bootstrapper
+            $signature = Get-AuthenticodeSignature $bootstrapper
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation,') { throw 'Invalid Microsoft WebView2 bootstrapper signature.' }
+            $process = Start-Process $bootstrapper -ArgumentList '/silent /install' -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "WebView2 installation failed: $($process.ExitCode)" }
+          }
+          $manifest = Get-Content -LiteralPath (Join-Path $env:ZHIKE_INSTALLER_STAGE 'release-output-manifest.json') -Raw | ConvertFrom-Json
+          $verify = @{
+            InstallerPath = Join-Path $PWD "$env:ZHIKE_INSTALLER_STAGE/$($manifest.installer)"
+            StageDir = Join-Path $PWD $env:ZHIKE_BUNDLE_STAGE
+            OutputDir = Join-Path $PWD $env:ZHIKE_INSTALLER_EVIDENCE
+          }
+          if ($env:RECOVER_S3 -ne 'true') {
+            $gui = 'scripts/windows/FlaUiInstalledWindowProbe/FlaUiInstalledWindowProbe.csproj'
+            $guiOut = Join-Path $PWD 'work/s5-qa/gui-probe'
+            dotnet publish $gui -c Release -r win-x64 --self-contained false -p:RestoreLockedMode=true -o $guiOut
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $verify.FlaUiProbePath = Join-Path $guiOut 'FlaUiInstalledWindowProbe.exe'
+          }
+          if ($env:ZHIKE_DISTRIBUTION -eq 's5-qa') {
+            ./scripts/verify-winui-s5-qa-installer.ps1 @verify
+          } elseif ($env:RECOVER_S3 -ne 'true') {
+            ./scripts/verify-winui-installer.ps1 @verify -VerifyShellStartup -RequireProductionUpdateUnavailable
+          } else {
+            ./scripts/verify-winui-installer.ps1 @verify -VerifyShellStartup
+          }
+      - name: Summarize installed workbench startup
+        if: always()
+        shell: pwsh
+        run: |
+          if (!$env:ZHIKE_INSTALLER_EVIDENCE) { return }
+          $reportPath = Join-Path $env:ZHIKE_INSTALLER_EVIDENCE 'installer-smoke-result.json'
+          if (Test-Path -LiteralPath $reportPath) {
+            $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json -AsHashtable
+            $shell = $report.checks.shellStartup
+            if ($null -ne $shell) {
+              "Installed workbench startup: $($shell.status), stage $($shell.stage), $($shell.elapsedMs) ms." >> $env:GITHUB_STEP_SUMMARY
+            }
+            $update = $report.checks.s5Update
+            if ($null -ne $update) {
+              "Isolated S5 update lifecycle: $($update.status). Live GitHub sign-in and Windows host reboot: NotTested." >> $env:GITHUB_STEP_SUMMARY
+              "Installed update browser: ready after reinstall $($update.nativeUpdateBrowserReady), isolated profile failure reproduced $($update.nativeUpdateBrowserFailureReproduced), recovered in the same window $($update.nativeUpdateBrowserRetryReady)." >> $env:GITHUB_STEP_SUMMARY
+            }
+            $summary = [ordered]@{}
+            foreach ($field in @('status', 'scope', 'distribution', 'applicationLaunched', 'realUserDataAccessed', 'installerSha256', 'version', 'sourceCommit', 'checks')) {
+              if ($report.Contains($field)) { $summary[$field] = $report[$field] }
+            }
+            if ($null -ne $summary.checks.webView2) { $summary.checks.webView2.Remove('executable') }
+            New-Item -ItemType Directory -Force work/installer-evidence | Out-Null
+            $summary | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath work/installer-evidence/installer-smoke-result.json -Encoding UTF8
+          }
+      - name: Collect verified candidate assets
+        id: collect
+        shell: pwsh
+        env:
+          RECOVER_S3: ${{ inputs.verified_s3_snapshot }}
+        run: |
+          New-Item -ItemType Directory -Force work/windows-artifact | Out-Null
+          $manifestPath = Join-Path $env:ZHIKE_INSTALLER_STAGE 'release-output-manifest.json'
+          $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          $head = git rev-parse HEAD
+          if ($manifest.sourceCommit -cne $head -or $manifest.releaseGate -ne 'passed' -or
+              $manifest.releaseAsset -cne $env:ZHIKE_INSTALLER_ASSET) { throw 'Installer source or edition provenance mismatch.' }
+          $bundlePath = Join-Path $env:ZHIKE_BUNDLE_STAGE 'bundle-manifest.json'
+          $bundle = Get-Content -LiteralPath $bundlePath -Raw | ConvertFrom-Json
+          if ($bundle.sourceCommit -cne $head -or $bundle.releaseGate -cne 'passed') { throw 'Bundle source provenance mismatch.' }
+          $installer = Join-Path $PWD "$env:ZHIKE_INSTALLER_STAGE/$($manifest.installer)"
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $manifest.sha256 -or (Get-Item $installer).Length -ne $manifest.bytes) { throw 'Installer digest mismatch.' }
+          $signature = (Get-AuthenticodeSignature $installer).Status.ToString()
+          if (@{ Valid = 'signed-and-verified'; NotSigned = 'unsigned' }[$signature] -ne $manifest.signingStatus) { throw 'Installer signature status mismatch.' }
+          $smoke = Get-Content work/installer-evidence/installer-smoke-result.json -Raw | ConvertFrom-Json
+          if ($smoke.status -ne 'passed' -or $smoke.checks.shellStartup.status -cne 'passed' -or
+              $smoke.checks.shellStartup.stage -cne 'ready' -or $smoke.sourceCommit -cne $head -or
+              $smoke.installerSha256 -ne $manifest.sha256) { throw 'Installed workbench evidence does not match the verified candidate.' }
+          if ($env:ZHIKE_DISTRIBUTION -eq 's5-qa') {
+            $isolation = $smoke.checks.installIsolation
+            $update = $smoke.checks.s5Update
+            $customerWorkspace = $smoke.checks.customerWorkspace
+            if ($manifest.distribution -cne 's5-qa' -or $smoke.distribution -cne 's5-qa' -or
+                $isolation.status -cne 'passed' -or $isolation.productionSentinelsPreserved -ne $true -or
+                $isolation.refusedProductionDestination -ne $true -or $isolation.refusedLinkedQaDestination -ne $true -or
+                $customerWorkspace.declined.status -cne 'passed' -or $customerWorkspace.declined.consent -cne 'decline' -or
+                $customerWorkspace.accepted.status -cne 'passed' -or $customerWorkspace.accepted.consent -cne 'accept' -or
+                $customerWorkspace.accepted.workbenchClose -cne 'posted' -or $customerWorkspace.reopened.workbenchClose -cne 'posted' -or
+                $customerWorkspace.accepted.stage -cne 'ready' -or $customerWorkspace.accepted.qaDatabase -ne $true -or
+                $customerWorkspace.accepted.qaWebView2 -ne $true -or $customerWorkspace.accepted.qaSidecarExited -ne $true -or
+                $customerWorkspace.accepted.customerWorkspaceEnabled -ne $true -or $smoke.checks.shellStartup.customerWorkspaceEnabled -ne $false -or
+                $customerWorkspace.reopened.status -cne 'passed' -or $customerWorkspace.reopened.customerWorkspaceEnabled -ne $true -or
+                $customerWorkspace.reopened.qaSidecarExited -ne $true -or
+                $isolation.scanShortcutVerified -ne $true -or $isolation.reinstallRetainedQaData -ne $true -or
+                $isolation.qaRelaunchVerified -ne $true -or $smoke.checks.shellStartup.qaSidecarExited -ne $true -or
+                $smoke.checks.relaunch.status -cne 'passed' -or $smoke.checks.relaunch.qaSidecarExited -ne $true -or
+                $isolation.qaDataRetained -ne $true -or $update.status -cne 'passed' -or
+                $update.windowsRunId -cne $env:GITHUB_RUN_ID -or $update.downloadCount -ne 1 -or
+                $update.downloadVerified -ne $true -or $update.currentRejected -ne $true -or $update.nativeSettingsWindow -ne $true -or
+                $update.nativeWebView2Transport -ne $true -or $update.windowsProcessStartChecked -ne $true -or
+                $update.nativeUpdateBrowserReady -isnot [bool] -or -not $update.nativeUpdateBrowserReady -or
+                $update.nativeUpdateBrowserFailureReproduced -isnot [bool] -or -not $update.nativeUpdateBrowserFailureReproduced -or
+                $update.nativeUpdateBrowserRetryReady -isnot [bool] -or -not $update.nativeUpdateBrowserRetryReady -or
+                $update.nativeSignInRoundTripFixture -isnot [bool] -or -not $update.nativeSignInRoundTripFixture -or
+                $update.hashMismatchRejected -ne $true -or $update.rollbackRejected -ne $true -or $update.productionBundleRejected -ne $true -or
+                $update.parentWaitVerified -ne $true -or $update.installedAndVerified -ne $true -or
+                $update.ownedSidecarShutdown -ne $true -or $update.reopenedStartup.status -cne 'passed' -or
+                $update.reopenedStartup.qaSidecarExited -ne $true -or $update.qaDataAndProfileRetained -ne $true) {
+              throw 'The S5 test installer needs passing shortcut, reinstall, relaunch, and isolation evidence.'
+            }
+          } elseif ($env:RECOVER_S3 -ne 'true' -and
+              ($smoke.checks.nativeWindow.status -cne 'Passed' -or $smoke.checks.nativeWindow.stage -cne 'production-update-entry-disabled')) {
+            throw 'The production settings smoke must verify the S5 update entry is disabled.'
+          }
+          Copy-Item $installer (Join-Path $PWD "work/windows-artifact/$($manifest.releaseAsset)")
+          $evidence = @(
+            $manifestPath
+            (Join-Path $env:ZHIKE_INSTALLER_STAGE 'sidecar-readiness.txt')
+            $bundlePath
+            'work/installer-evidence/installer-smoke-result.json'
+          )
+          Copy-Item -LiteralPath $evidence -Destination work/windows-artifact
+          node scripts/cloud/write-sbom.cjs desktop/src/Zhike.Desktop/obj/project.assets.json work/windows-artifact/sbom.cdx.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "Verified installer: $($manifest.releaseAsset)" >> $env:GITHUB_STEP_SUMMARY
+          "SHA-256: $($manifest.sha256)" >> $env:GITHUB_STEP_SUMMARY
+          "Signing status: $($manifest.signingStatus)" >> $env:GITHUB_STEP_SUMMARY
+      - name: Compile the QA WinUI configuration after production packaging
+        id: qa_compile
+        if: github.job == 'windows' && !inputs.verified_s3_snapshot
+        shell: pwsh
+        run: |
+          $project = 'desktop/src/Zhike.Desktop/Zhike.Desktop.csproj'
+          $output = Join-Path $PWD 'work/qa-compile/'
+          # All production bundle copying, installation and manifest verification
+          # finished above. This output is outside every package/upload directory.
+          dotnet build $project -c Release -r win-x64 -p:Platform=x64 -p:PlatformTarget=x64 -p:ZhikeS5QaIsolated=true "-p:OutputPath=$output" --no-restore --nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Record Windows validation outcomes
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        env:
+          SOURCE_COMMIT: ${{ steps.source.outputs.sha }}
+          DELIVERY: ${{ inputs.installer_delivery || 'none' }}
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          QA_COMPILE: ${{ steps.qa_compile.outcome }}
+          REGRESSION: ${{ steps.regression.outcome }}
+          NATIVE: ${{ steps.native.outcome }}
+          PACKAGE: ${{ steps.package.outcome }}
+          SIDECAR: ${{ steps.sidecar.outcome }}
+          SMOKE: ${{ steps.smoke.outcome }}
+          VERIFY: ${{ steps.collect.outcome }}
+        run: |
+          $checks = [ordered]@{
+            checkout = $env:CHECKOUT
+            winui = $env:BUILD
+            qaWinuiCompile = $env:QA_COMPILE
+            regression = $env:REGRESSION
+            native = $env:NATIVE
+            package = $env:PACKAGE
+            sidecar = $env:SIDECAR
+            installedWorkbench = $env:SMOKE
+            verifyBundle = $env:VERIFY
+          }
+          $source = if ($env:SOURCE_COMMIT) { $env:SOURCE_COMMIT } else { 'unknown' }
+          $record = [ordered]@{ sourceCommit = $source; requestedDelivery = $env:DELIVERY; checks = $checks }
+          if ($env:VERIFY -eq 'success') {
+            $manifest = Get-Content work/windows-artifact/release-output-manifest.json -Raw | ConvertFrom-Json
+            $record.installer = [ordered]@{ name = $manifest.releaseAsset; sha256 = $manifest.sha256; bytes = $manifest.bytes; signingStatus = $manifest.signingStatus }
+          }
+          New-Item -ItemType Directory -Force work/windows-report | Out-Null
+          $record | ConvertTo-Json -Depth 5 | Set-Content work/windows-report/validation.json -Encoding UTF8
+          '### Windows validation' >> $env:GITHUB_STEP_SUMMARY
+          '' >> $env:GITHUB_STEP_SUMMARY
+          "Source commit: $source" >> $env:GITHUB_STEP_SUMMARY
+          '' >> $env:GITHUB_STEP_SUMMARY
+          '| Check | Outcome |' >> $env:GITHUB_STEP_SUMMARY
+          '| --- | --- |' >> $env:GITHUB_STEP_SUMMARY
+          foreach ($check in $checks.GetEnumerator()) { "| $($check.Key) | $($check.Value) |" >> $env:GITHUB_STEP_SUMMARY }
+      - name: Upload compact Windows validation report
+        id: report_upload
+        if: github.job == 'windows' && steps.collect.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-report-${{ github.run_attempt }}
+          path: |
+            work/windows-report/validation.json
+            work/installer-evidence/installer-smoke-result.json
+          if-no-files-found: error
+          retention-days: 2
+      - name: Upload requested Windows installer
+        id: package_upload
+        if: github.job == 'windows' && (inputs.installer_delivery == 'development' || inputs.installer_delivery == 'required')
+        continue-on-error: ${{ inputs.installer_delivery == 'development' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: zhike-${{ steps.version.outputs.version }}-win-x64-${{ steps.source.outputs.sha }}
+          path: work/windows-artifact/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Preserve failure diagnostics
+        id: diagnostics_upload
+        if: failure() && github.job == 'windows'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: installer-diagnostics-${{ github.run_attempt }}
+          path: |
+            work/windows-report/validation.json
+            work/installer-evidence/installer-smoke-result.json
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: Verify a private draft of the approved installer and evidence
+        id: draft
+        if: github.job == 'windows_recovery'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECOVERY_SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          RECOVERY_SOURCE_REF: ${{ inputs.verified_s3_snapshot && 'codex/zhike61-verified-aaffedf' || 'codex/zhike61-v3-validation' }}
+        run: |
+          $repo = $env:GITHUB_REPOSITORY
+          $private = gh api "repos/$repo" --jq '.private'
+          if ($LASTEXITCODE -ne 0 -or $private -cne 'true') { throw 'Private installer recovery requires a private repository.' }
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:RECOVERY_SOURCE_SHA) { throw 'Recovery checkout does not match the original source.' }
+          $targetRef = $env:RECOVERY_SOURCE_REF
+          $targetHead = gh api "repos/$repo/git/ref/heads/$targetRef" --jq '.object.sha'
+          if ($LASTEXITCODE -ne 0 -or $targetHead -cne $head) { throw 'Recovery source branch does not match the original source.' }
+          $artifactDir = 'work/windows-artifact'
+          $manifest = Get-Content (Join-Path $artifactDir 'release-output-manifest.json') -Raw | ConvertFrom-Json
+          if ($manifest.sourceCommit -cne $head -or $manifest.releaseGate -cne 'passed' -or
+              $manifest.releaseAsset -cne $env:ZHIKE_INSTALLER_ASSET) { throw 'Recovery manifest does not match the verified bundle.' }
+          $names = @($manifest.releaseAsset, 'release-output-manifest.json', 'sidecar-readiness.txt',
+                     'bundle-manifest.json', 'installer-smoke-result.json', 'sbom.cdx.json')
+          $files = @($names | ForEach-Object { Get-Item -LiteralPath (Join-Path $artifactDir $_) })
+          $installer = $files[0]
+          if ($installer.Length -ne $manifest.bytes -or (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash -ne $manifest.sha256) {
+            throw 'Recovery installer does not match its release manifest.'
+          }
+          $tag = "windows-recovery-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $edition = if ($env:ZHIKE_DISTRIBUTION -eq 's5-qa') { 'S5 isolated acceptance' } else { 'Windows x64 recovery' }
+          $notes = "Private $edition test installer. Source: $head. SHA-256: $($manifest.sha256). Signing: $($manifest.signingStatus)."
+          $paths = @($files.FullName)
+          $draftUrl = gh release create $tag @paths --repo $repo --target $targetRef --title "$edition test installer" --notes $notes --draft --prerelease --latest=false
+          if ($LASTEXITCODE -ne 0 -or !$draftUrl) { throw 'Private draft upload failed.' }
+          $apiUrl = gh release view $tag --repo $repo --json apiUrl --jq '.apiUrl'
+          if ($LASTEXITCODE -ne 0 -or !$apiUrl) { throw 'Private draft verification endpoint unavailable.' }
+          $releaseJson = gh api $apiUrl
+          if ($LASTEXITCODE -ne 0) { throw 'Private draft verification failed.' }
+          $release = $releaseJson | ConvertFrom-Json
+          if ($release.draft -ne $true -or $release.prerelease -ne $true -or $release.tag_name -cne $tag -or
+              $release.target_commitish -cne $targetRef -or @($release.assets).Count -ne $files.Count) {
+            throw 'Private draft does not match the requested original source and asset list.'
+          }
+          $targetHead = gh api "repos/$repo/git/ref/heads/$targetRef" --jq '.object.sha'
+          if ($LASTEXITCODE -ne 0 -or $targetHead -cne $head) { throw 'Recovery source branch changed during upload.' }
+          foreach ($file in $files) {
+            $asset = @($release.assets | Where-Object name -CEQ $file.Name)
+            $digest = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+            if ($asset.Count -ne 1 -or $asset[0].state -cne 'uploaded' -or $asset[0].size -ne $file.Length -or
+                $asset[0].digest -ne "sha256:$digest") { throw "Private draft asset verification failed for $($file.Name)." }
+          }
+          $installerAsset = $release.assets | Where-Object name -CEQ $manifest.releaseAsset
+          "Verified private draft: $($release.html_url) (ID $($release.id))" >> $env:GITHUB_STEP_SUMMARY
+          "Verified installer asset: https://api.github.com/repos/$repo/releases/assets/$($installerAsset.id)" >> $env:GITHUB_STEP_SUMMARY
+          "Verified source: $head" >> $env:GITHUB_STEP_SUMMARY
+      - name: Record requested delivery outcome
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        env:
+          DELIVERY: ${{ inputs.installer_delivery || 'none' }}
+          REPORT_UPLOAD: ${{ steps.report_upload.outcome }}
+          DIAGNOSTICS_UPLOAD: ${{ steps.diagnostics_upload.outcome }}
+          PACKAGE_UPLOAD: ${{ steps.package_upload.outcome }}
+          DRAFT: ${{ steps.draft.outcome }}
+        run: |
+          '### Windows delivery' >> $env:GITHUB_STEP_SUMMARY
+          "Requested route: $env:DELIVERY" >> $env:GITHUB_STEP_SUMMARY
+          "Validation report upload: $env:REPORT_UPLOAD" >> $env:GITHUB_STEP_SUMMARY
+          "Failure diagnostics upload: $env:DIAGNOSTICS_UPLOAD" >> $env:GITHUB_STEP_SUMMARY
+          "Installer artifact upload: $env:PACKAGE_UPLOAD" >> $env:GITHUB_STEP_SUMMARY
+          "Verified private draft: $env:DRAFT" >> $env:GITHUB_STEP_SUMMARY
+
+  windows_recovery:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      !inputs.regression_only &&
+      inputs.installer_delivery == 'private_draft' &&
+      github.repository == 'vincent12233/zhike-4.2-ws-workbench' &&
+      github.ref == 'refs/heads/codex/zhike61-v3-validation' &&
+      github.event.repository.private
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps: *windows_validation_steps
+
+  windows_full_regression:
+    if: github.event_name == 'workflow_dispatch' && inputs.regression_only
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      REGRESSION_NODE_VERSION: '24.22.1'
+    steps:
+      - name: Check formal regression dispatch
+        shell: pwsh
+        env:
+          PRIVATE_REPOSITORY: ${{ github.event.repository.private }}
+          DELIVERY: ${{ inputs.installer_delivery }}
+          RECOVER_S3: ${{ inputs.verified_s3_snapshot }}
+          S5_QA: ${{ inputs.s5_qa }}
+          EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
+        run: |
+          if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:GITHUB_REPOSITORY -cne 'vincent12233/zhike-4.2-ws-workbench' -or $env:PRIVATE_REPOSITORY -cne 'true' -or
+              $env:GITHUB_REF -cne 'refs/heads/codex/zhike61-v3-validation') {
+            throw 'Formal regression requires the approved private validation branch on a GitHub-hosted Windows runner.'
+          }
+          if ($env:DELIVERY -cne 'none' -or $env:RECOVER_S3 -cne 'false' -or $env:S5_QA -cne 'false') {
+            throw 'Use the formal regression dispatch with installer delivery and snapshot recovery disabled.'
+          }
+          if ($env:EXPECTED_SOURCE_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:EXPECTED_SOURCE_SHA -cne $env:GITHUB_SHA) {
+            throw 'Formal regression requires the exact SHA selected at dispatch.'
+          }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 10.0.100
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.REGRESSION_NODE_VERSION }}
+          architecture: x64
+      - name: Run the formal Windows regression in isolated test storage
+        id: full_regression
+        shell: pwsh
+        run: |
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Regression checkout does not match dispatch.' }
+          $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
+          if (!$localAppData -or (Test-Path (Join-Path $localAppData 'Zhike')) -or
+              (Test-Path (Join-Path $localAppData 'Zhike6')) -or
+              (Test-Path (Join-Path $localAppData 'Zhike6-S5QA'))) {
+            throw 'Formal regression requires a runner without an existing Zhike data root.'
+          }
+          $temp = Join-Path $env:RUNNER_TEMP ('zhike-full-regression-' + [Guid]::NewGuid().ToString('N'))
+          $null = New-Item -ItemType Directory -Path $temp
+          foreach ($entry in Get-ChildItem Env:) {
+            if ($entry.Name -match '^(ZHIKE_|WEBVIEW2_|NODE_OPTIONS$|GH_TOKEN$|GITHUB_TOKEN$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|AZURE_OPENAI_API_KEY$)') {
+              Remove-Item -LiteralPath "Env:$($entry.Name)"
+            }
+          }
+          $env:TEMP = $temp
+          $env:TMP = $temp
+          $env:ZHIKE_DATA_DIR = Join-Path $temp 'sidecar-data'
+          $env:ZHIKE_VISUAL_BACKEND = 'webview2'
+          $dotnet = (Get-Command dotnet.exe -CommandType Application).Source
+          # Use the x64 runtime installed by setup-node, independent of the image's existing executables.
+          $node = Join-Path $env:RUNNER_TOOL_CACHE "node/$env:REGRESSION_NODE_VERSION/x64/node.exe"
+          if (!(Test-Path -LiteralPath $node -PathType Leaf)) { throw 'The pinned x64 Node runtime is missing from the tool cache.' }
+          $tools = Join-Path $PWD '.tools'
+          $dotnetDir = Join-Path $tools 'dotnet10'
+          $nodePath = Join-Path $PWD 'resources/app/node.exe'
+          if ((Test-Path $dotnetDir) -or (Test-Path $nodePath)) { throw 'Unexpected regression tool path already exists.' }
+          $null = New-Item -ItemType Directory -Path $tools -Force
+          # Keep the SDK, runtimes and hostfxr together when the harness uses its legacy executable path.
+          $null = New-Item -ItemType Junction -Path $dotnetDir -Target (Split-Path -Parent $dotnet)
+          Copy-Item -LiteralPath $node -Destination $nodePath
+          $env:ZHIKE_TEST_DOTNET = Join-Path $dotnetDir 'dotnet.exe'
+          $env:ZHIKE_TEST_NODE = $nodePath
+          $sdk = & $env:ZHIKE_TEST_DOTNET --version
+          if ($LASTEXITCODE -ne 0 -or $sdk -cne '10.0.100') { throw 'Regression requires .NET SDK 10.0.100.' }
+          $nodeVersion = & $nodePath --version
+          $nodeExitCode = $LASTEXITCODE
+          if ($nodeExitCode -ne 0 -or $nodeVersion -cne "v$env:REGRESSION_NODE_VERSION") {
+            $reported = if ($nodeVersion -is [string] -and $nodeVersion -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { $nodeVersion } else { 'unavailable' }
+            throw "Pinned Node runtime failed verification (reported $reported, exit $nodeExitCode)."
+          }
+          # These three existing harness cases launch with --no-restore.
+          foreach ($project in @(
+            'desktop/tests/AiBridgeCredentialRuntime/AiBridgeCredentialRuntime.csproj',
+            'desktop/tests/AiBridgeProviderRuntime/AiBridgeProviderRuntime.csproj',
+            'scripts/stage1/WorkerSupervisorRuntime/WorkerSupervisorRuntime.csproj'
+          )) {
+            & $env:ZHIKE_TEST_DOTNET restore $project
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $log = Join-Path $temp 'all-regression.log'
+          $PSNativeCommandUseErrorActionPreference = $false
+          & $nodePath scripts/run-tests.cjs all 2>&1 | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          $result = Select-String -LiteralPath $log -Pattern '^Completed [0-9]+ checks: [0-9]+ passed, [0-9]+ failed\.$' | Select-Object -Last 1
+          "exit_code=$code" >> $env:GITHUB_OUTPUT
+          if ($result) { "result=$($result.Line)" >> $env:GITHUB_OUTPUT }
+          if ($code -eq 0 -and (!$result -or $result.Line -cnotmatch '^Completed ([1-9][0-9]*) checks: \1 passed, 0 failed\.$')) {
+            throw 'Regression exited successfully without a complete passing report.'
+          }
+          exit $code
+      - name: Record formal Windows regression result
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        env:
+          REGRESSION_OUTCOME: ${{ steps.full_regression.outcome }}
+          REGRESSION_EXIT_CODE: ${{ steps.full_regression.outputs.exit_code }}
+          REGRESSION_RESULT: ${{ steps.full_regression.outputs.result }}
+        run: |
+          '### Formal Windows regression (`node scripts/run-tests.cjs all`)' >> $env:GITHUB_STEP_SUMMARY
+          "Source commit: $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+          "Job step outcome: $env:REGRESSION_OUTCOME" >> $env:GITHUB_STEP_SUMMARY
+          if ($env:REGRESSION_EXIT_CODE) { "Harness exit code: $env:REGRESSION_EXIT_CODE" >> $env:GITHUB_STEP_SUMMARY }
+          if ($env:REGRESSION_RESULT) { $env:REGRESSION_RESULT >> $env:GITHUB_STEP_SUMMARY }
