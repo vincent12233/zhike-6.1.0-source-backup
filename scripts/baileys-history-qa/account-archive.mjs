@@ -8,7 +8,7 @@ const phone = id => direct(id) && id.endsWith('@s.whatsapp.net');
 // rows visible but do not use them to authorize reading or paging.
 export class AccountArchive {
   constructor(path, encode, {allPrivate=false,maxPending=1}={}) {
-    this.db = new DatabaseSync(path);
+    this.db = new DatabaseSync(path,{timeout:1000});
     this.encode = encode;
     this.allPrivate = allPrivate;
     this.db.exec(`CREATE TABLE IF NOT EXISTS owner(account TEXT PRIMARY KEY);

@@ -7,6 +7,7 @@ import {mkdtempSync,readdirSync,unlinkSync,cpSync,mkdirSync,symlinkSync,readFile
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import {Worker} from 'node:worker_threads';
 import {pathToFileURL} from 'node:url';
 import {createServer} from 'node:net';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -109,7 +110,20 @@ try{
  assert.equal((await api(provider)).enabled,false);
  assert.deepEqual(await api(provider,{action:'claim'}),{});
  await api(provider,{action:'consent',enabled:true});
+ // Hold a short archive writer lock while the provider claims its first batch.
+ const seatRoot=join(root,'Zhike6-S5QA','private-archives');
+ const databases=readdirSync(seatRoot).map(dir=>join(seatRoot,dir,'account-archive','archive.sqlite'));
+ const locker=new Worker(`
+   const {DatabaseSync}=require('node:sqlite'),{workerData,parentPort}=require('node:worker_threads');
+   const dbs=workerData.map(path=>new DatabaseSync(path,{timeout:1000}));
+   for(const db of dbs)db.exec('BEGIN EXCLUSIVE');
+   parentPort.postMessage('locked');
+   setTimeout(()=>{for(const db of dbs){db.exec('ROLLBACK');db.close();}},200);
+ `,{eval:true,workerData:databases});
+ const released=once(locker,'exit');
+ await once(locker,'message');
  const job=await api(provider,{action:'claim'});
+ assert.equal((await released)[0],0);
  assert.ok(job.token && job.turns.some(t=>t.role==='客户' && t.text==='我的兴趣是绘画。'));
  assert.deepEqual(await api(provider,{action:'claim'}),{});
  const analysis={summary:'合成测试',confidence:1,businessEvents:[
@@ -161,7 +175,6 @@ try{
  (await import('node:fs')).unlinkSync(flag);
  const before=stopped.accounts.find(a=>a.id==='two').saved;
  await until(async()=>{const list=(await api(path)).accounts;return !list.find(a=>a.id==='one').running&&list.find(a=>a.id==='two').saved>before;});
- const seatRoot=join(root,'Zhike6-S5QA','private-archives');
  const seatDir=readdirSync(seatRoot).map(name=>join(seatRoot,name)).find(dir=>readFileSync(join(dir,'seat.key'),'utf8')===key('one'));
  const otherDir=readdirSync(seatRoot).map(name=>join(seatRoot,name)).find(dir=>readFileSync(join(dir,'seat.key'),'utf8')===key('two'));
  writeFileSync(lockReport,otherDir);

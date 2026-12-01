@@ -130,7 +130,7 @@ export function archiveController(dataDir) {
     const file=checked(join(dir,'account-archive','archive.sqlite'));
     for(const suffix of ['-wal','-shm','-journal'])checked(file+suffix);
     if(!existsSync(file))return [];
-    const archive=new DatabaseSync(file,{readOnly:true});
+    const archive=new DatabaseSync(file,{readOnly:true,timeout:1000});
     try {
       if(!archive.prepare("SELECT 1 FROM sqlite_master WHERE name='review_facts'").get())return [];
       return archive.prepare('SELECT peer,field,value,source,evidence FROM review_facts ORDER BY peer,field').all();
@@ -143,7 +143,7 @@ export function archiveController(dataDir) {
     if(!existsSync(checked(join(dir,'auto.enabled'))) || readFileSync(checked(join(dir,'seat.key')),'utf8')!==seat)return null;
     const file=checked(join(dir,'account-archive','archive.sqlite'));
     for(const suffix of ['-wal','-shm','-journal'])checked(file+suffix);
-    return {generation:job.generation,open:()=>new DatabaseSync(file,{readOnly:true})};
+    return {generation:job.generation,open:()=>new DatabaseSync(file,{readOnly:true,timeout:1000})};
   }
   function disable(id,seat){
     const dir=locate(id);
