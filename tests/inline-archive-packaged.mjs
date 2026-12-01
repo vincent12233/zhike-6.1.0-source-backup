@@ -21,7 +21,19 @@ symlinkSync(join(stage,'resources/dedicated-directory/node_modules'),join(dep,'n
 const node=join(stage,'resources/app/node.exe'),worker=join(dep,'account-archive-live.mjs');
 const source=readFileSync(worker,'utf8');
 assert.ok(source.includes("import makeSocket, {jidNormalizedUser,proto} from 'baileys';"));
-writeFileSync(worker,source.replace("import makeSocket, {jidNormalizedUser,proto} from 'baileys';","import makeSocket from './offline-fixture.mjs';import {jidNormalizedUser,proto} from 'baileys';"));
+const lockReport=join(root,'lock-next-report'), lockObserved=join(root,'lock-observed');
+writeFileSync(join(dep,'offline-report-fs.mjs'),`
+export * from 'node:fs';
+import * as fs from 'node:fs';
+export function renameSync(from,to){
+  if(String(to).endsWith('report.json') && fs.existsSync(${JSON.stringify(lockReport)}) &&
+    fs.readFileSync(${JSON.stringify(lockReport)},'utf8')===process.argv[2]){
+    fs.unlinkSync(${JSON.stringify(lockReport)});fs.writeFileSync(${JSON.stringify(lockObserved)},String(process.pid));
+    throw Object.assign(Error('Synthetic Windows file in use'),{code:'EPERM'});
+  }
+  return fs.renameSync(from,to);
+}`);
+writeFileSync(worker,source.replace("from 'node:fs';","from './offline-report-fs.mjs';").replace("import makeSocket, {jidNormalizedUser,proto} from 'baileys';","import makeSocket from './offline-fixture.mjs';import {jidNormalizedUser,proto} from 'baileys';"));
 const now=new Date().toISOString();
 const key=id=>createHash('sha256').update(JSON.stringify([id,now])).digest('hex');
 writeFileSync(join(dep,'offline-fixture.mjs'),`
@@ -139,6 +151,17 @@ try{
  await until(async()=>{const list=(await api(path)).accounts;return !list.find(a=>a.id==='one').running&&list.find(a=>a.id==='two').saved>before;});
  const seatRoot=join(root,'Zhike6-S5QA','private-archives');
  const seatDir=readdirSync(seatRoot).map(name=>join(seatRoot,name)).find(dir=>readFileSync(join(dir,'seat.key'),'utf8')===key('one'));
+ const otherDir=readdirSync(seatRoot).map(name=>join(seatRoot,name)).find(dir=>readFileSync(join(dir,'seat.key'),'utf8')===key('two'));
+ writeFileSync(lockReport,otherDir);
+ await until(()=>existsSync(lockObserved));
+ const originalPid=Number(readFileSync(lockObserved,'utf8'));
+ const baseline=(await api(path)).accounts.find(a=>a.id==='two').saved;
+ await until(async()=>{
+   process.kill(originalPid,0);
+   const peer=(await api(path)).accounts.find(a=>a.id==='two');
+   assert.equal(peer.runtimePhase,'online');
+   return peer.saved>baseline;
+ });
  const oldReport=join(seatDir,'account-archive','report.json');
  const historical=JSON.parse(readFileSync(oldReport));delete historical.ended;historical.connection='已连接';
  writeFileSync(oldReport,JSON.stringify(historical));

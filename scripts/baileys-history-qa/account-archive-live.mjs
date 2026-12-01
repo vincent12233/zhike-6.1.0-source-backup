@@ -50,12 +50,31 @@ let started=Date.now();
 const types=proto.HistorySync.HistorySyncType;
 let socket, queue=Promise.resolve(), delivery=Promise.resolve(), queued=0, lastHistory=0, ready=false, closed=false;
 let qrImage='', pairingExpired=false, qrGeneration=0;
-let lastTimeout=0;
+let lastTimeout=0, reportBlockedSince=0;
 function report() {
   const rows=archive.report();
-  writeFileSync(join(result,'report.tmp'),JSON.stringify({...status,pageEvents:archive.pageEvents,observedAt:new Date().toISOString(),
-    observedChats:rows.length,savedMessages:rows.reduce((n,c)=>n+c.saved,0),chats:rows},null,2));
-  renameSync(join(result,'report.tmp'),join(result,'report.json'));
+  const data=JSON.stringify({...status,pageEvents:archive.pageEvents,observedAt:new Date().toISOString(),
+    observedChats:rows.length,savedMessages:rows.reduce((n,c)=>n+c.saved,0),chats:rows},null,2);
+  const temporary=join(result,'report.tmp'), destination=join(result,'report.json');
+  const deadline=Date.now()+1000;
+  for(;;){
+    try{
+      writeFileSync(temporary,data);
+      renameSync(temporary,destination);
+      reportBlockedSince=0;
+      return;
+    }catch(error){
+      if(process.platform!=='win32' || !['EBUSY','EPERM','EACCES'].includes(error.code))throw error;
+      // The next heartbeat republishes live counters. Flush the final checkpoint before exiting.
+      if(!closed){
+        reportBlockedSince ||= Date.now();
+        if(Date.now()-reportBlockedSince<15000)return;
+        throw error;
+      }
+      if(Date.now()>=deadline)throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);
+    }
+  }
 }
 function finish(reason) {
   if(closed)return;
