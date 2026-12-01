@@ -1,6 +1,7 @@
 (() => {
   const api='/api/ws/account-archive';
   let selected='', preferred='';
+  const repairs=new Map();
   const el=(tag,text)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=text;return node;};
   function button(text,action,id){
     const node=el('button',text);node.type='button';node.className='btn small';node.dataset.archiveAction=action;node.dataset.account=id;return node;
@@ -8,14 +9,31 @@
   class InlineArchive extends HTMLElement {
     connectedCallback(){
       if(this.querySelector('[data-detail]')){void this.update();return;}
-      this.innerHTML='<section class="ws-workspace-card zk-surface"><h3>账号级私聊采集</h3><p>账号授权后自动补采历史、接收新消息，并按私聊问答补齐已有客户的空字段。</p><p role="status"></p><table class="data-table"><thead><tr><th>普通 WS 账号</th><th>状态</th><th>会话 / 消息</th><th>已补字段</th><th>操作</th></tr></thead><tbody></tbody></table><div data-detail></div></section>';
+      this.innerHTML='<section class="ws-workspace-card zk-surface"><h3>账号级私聊采集</h3><p>账号授权后自动补采历史、接收新消息，并按私聊问答补齐已有客户的空字段。</p><p role="status"></p><table class="data-table"><thead><tr><th>普通 WS 账号</th><th>状态</th><th>会话 / 消息</th><th>已补字段</th><th>操作</th></tr></thead><tbody></tbody></table><section data-repair-panel hidden aria-label="采集账号配对"><p data-repair-status role="status"></p><button type="button" class="btn small" data-archive-action="repair">重新扫码</button><button type="button" class="btn small primary" data-archive-action="confirm-repair" hidden>确认重新扫码</button><button type="button" class="btn small" data-archive-action="cancel-repair" hidden>取消</button><div><img hidden width="320" height="320" alt="使用此账号的 WhatsApp 扫码"></div></section><div data-detail></div></section>';
       this.onclick=event=>{
         const b=event.target.closest('button[data-archive-action]');
         if(!b || !this.contains(b) || this.commandPending)return;
+        const action=b.dataset.archiveAction;
+        if(action==='view' && selected!==b.dataset.account && repairs.get(selected)?.stage==='confirm')repairs.delete(selected);
         selected=b.dataset.account;
+        if(action==='repair' || action==='cancel-repair' || action==='confirm-repair'){
+          if(this.account?.id!==selected || !this.account.bound)return;
+          const stage=repairs.get(selected)?.stage;
+          if(stage==='sending')return;
+          if(action==='confirm-repair'){
+            if(stage!=='confirm')return;
+            repairs.set(selected,{stage:'sending'});
+            this.drawRepair(this.account);
+            void this.update({action:'repair',accountId:selected,consent:true});
+          }else{
+            if(action==='repair')repairs.set(selected,{stage:'confirm'});
+            else repairs.delete(selected);
+            this.drawRepair(this.account);
+          }
+          return;
+        }
         if(b.dataset.archiveAction==='view'){preferred='';void this.update();return;}
         if(b.dataset.archiveAction==='enable' && !window.confirm('授权此账号在本机自动采集全部私聊，并依据私聊问答补齐已匹配客户的空字段？已开启生产 AI 时，匹配客户的文字将交给配置的模型服务商。下次启动将自动续采。'))return;
-        if(b.dataset.archiveAction==='repair' && !window.confirm('为“'+b.dataset.label+'”重新扫码？该账号将暂停采集，请用原 WhatsApp 账号扫码。已有归档将保留。'))return;
         void this.update({action:b.dataset.archiveAction,accountId:selected,archiveId:preferred,consent:true});
       };
       this.onchange=event=>{if(event.target.matches('[data-archive-choice]'))preferred=event.target.value;};
@@ -32,20 +50,25 @@
         const res=await fetch(api+(command?'':'?accountId='+encodeURIComponent(selected)),command?
           {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(command)}:{cache:'no-store'});
         const data=await res.json();
+        if(!res.ok)throw Error(data.error||data.message||'读取采集状态失败');
+        if(command?.action==='repair')repairs.set(command.accountId,{stage:'waiting',since:Date.now()});
         if(!this.isConnected || this.request!==request)return;
-        if(!res.ok)throw Error(data.error||'读取采集状态失败');
         const snapshot=JSON.stringify(data);
-        if(this.last!==snapshot || this.lastSelected!==selected){
+        if(this.last!==snapshot || this.lastSelected!==selected || command){
           this.show(data);
           this.last=snapshot;
           this.lastSelected=selected;
         }
+        this.drawRepair(this.account);
         this.querySelector('[role=status]').textContent=data.accounts.length?'':'请先添加一个普通 WS 账号。';
       }catch(error){
+        if(command?.action==='repair')repairs.set(command.accountId,{stage:'error',message:error.message});
         if(this.isConnected && this.request===request){
-          this.querySelector('[role=status]').textContent=error.message;
+          if(command?.action==='repair')this.drawRepair(this.account);
+          else this.querySelector('[role=status]').textContent=error.message;
           if(!command){
             this.last=null;
+            this.drawRepair(null);
             for(const row of this.querySelectorAll('tbody tr'))row.cells[1].textContent='状态暂不可用';
             this.querySelector('[data-detail]').replaceChildren(el('p','暂时无法读取当前连接状态，正在重试。'));
           }
@@ -60,10 +83,43 @@
         }
       }
     }
+    drawRepair(account){
+      const panel=this.querySelector('[data-repair-panel]');
+      panel.hidden=!account || !(account.bound || account.qr);
+      if(!account){panel.querySelector('img').removeAttribute('src');return;}
+      const flow=repairs.get(account.id);
+      const stage=flow?.stage;
+      const confirming=stage==='confirm';
+      for(const control of panel.querySelectorAll('button')){
+        control.dataset.account=account.id;
+        control.hidden=control.dataset.archiveAction==='repair' ? !account.bound || confirming || stage==='sending' : !confirming;
+      }
+      const label='“'+account.name+'”';
+      let message='';
+      if(confirming)message='为'+label+'重新扫码？确认后将暂停该账号的采集。请使用原 WhatsApp 账号扫码，已有归档会保留。';
+      else if(stage==='sending')message='正在为'+label+'申请新二维码…';
+      else if(stage==='error')message=flow.message;
+      else if(account.qr)message='请用'+label+'在 WhatsApp 的「已关联设备」中扫描下方二维码。';
+      else if(stage==='waiting'){
+        if(account.runtimePhase==='online'){
+          message=label+'已连接。';repairs.delete(account.id);
+        }else if(['stopped','relink','unresponsive','reconnecting'].includes(account.runtimePhase)){
+          message=account.reason||account.phase;
+        }else message=Date.now()-flow.since>=45000?'暂未收到二维码，可以重新扫码。':'请求已提交，正在等待 WhatsApp 返回二维码…';
+      }
+      const status=panel.querySelector('[data-repair-status]');
+      if(status.textContent!==message)status.textContent=message;
+      const qr=panel.querySelector('img');
+      const image=stage==='sending'?'':account.qr;
+      qr.hidden=!image;
+      if(image && qr.getAttribute('src')!==image)qr.src=image;
+      else if(!image && qr.hasAttribute('src'))qr.removeAttribute('src');
+    }
     show({accounts,archives}){
       const body=this.querySelector('tbody');
       body.replaceChildren();
       const account=accounts.find(a=>a.id===selected)||accounts[0];
+      this.account=account;
       if(account && selected!==account.id){selected=account.id;preferred='';}
       for(const a of accounts){
         const tr=el('tr');
@@ -82,17 +138,12 @@
       detail.append(el('p','后台采集状态：'+account.phase+' · 最近进程心跳：'+displayTime(account.heartbeat)));
       detail.append(el('p','最近收到历史批次：'+displayTime(account.lastBatchAt)+' · 最近收到私聊增量：'+displayTime(account.lastMessageAt)));
       if(account.reason)detail.append(el('p','上次结束原因：'+account.reason));
-      if(account.bound){
-        const repair=button('重新扫码','repair',account.id);
-        repair.dataset.label=account.name;detail.append(repair);
-      }
       if(!account.enabled && archives.length && !account.saved){
         const label=el('label','关联设备 '),select=el('select');
         select.dataset.archiveChoice='';select.add(new Option('新设备扫码',''));
         for(const a of archives)select.add(new Option(a.label,a.id));
         select.value=preferred;label.append(select);detail.append(label);
       }
-      if(account.qr){const img=el('img');img.width=320;img.height=320;img.alt='使用此账号的 WhatsApp 扫码';img.src=account.qr;detail.append(img);}
       const f=account.filing;
       if(f.error)detail.append(el('p',f.error));
       else if(f.matched!==undefined)detail.append(el('p','已补字段 '+f.filled+' · 未匹配或身份冲突 '+f.unmatched+' · 已有值或已锁定 '+f.protected));

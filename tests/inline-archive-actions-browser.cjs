@@ -12,16 +12,19 @@ test('collection controls in the workbench handle clicks once, including during 
   const page=await browser.newPage({viewport:{width:1580,height:990}});
   page.setDefaultTimeout(6000);
   const writes=[];
-  let holdPoll,releasePoll,failNext=false;
+  let holdPoll,releasePoll,failNext=false,heartbeat=0,repairFails=false,holdRepair,releaseRepair;
   const accounts=['A','B'].map(id=>({id,name:'测试账号 '+id,phase:'后台已连接',bound:true,enabled:true,chats:1,saved:1,filing:{filled:0}}));
   await page.route('**/*',async route=>{
     const u=new URL(route.request().url());
     if(u.origin!==origin)return route.abort();
     if(u.pathname==='/api/ws/account-archive'){
+      for(const seat of accounts)seat.heartbeat=++heartbeat;
       let id=u.searchParams.get('accountId');
       if(route.request().method()==='POST'){
         const cmd=route.request().postDataJSON();writes.push([cmd.action,cmd.accountId]);
         id=cmd.accountId;const seat=accounts.find(a=>a.id===id);seat.enabled=cmd.action!=='stop';
+        if(cmd.action==='repair' && repairFails)return route.fulfill({status:409,json:{message:'原采集进程仍在退出'}});
+        if(cmd.action==='repair' && holdRepair){holdRepair();holdRepair=null;await new Promise(resolve=>{releaseRepair=resolve;});}
         if(cmd.action==='repair'){assert.equal(cmd.consent,true);seat.phase='等待扫码';seat.qr='data:image/png;base64,AA==';}
       }else if(holdPoll && id==='B'){
         holdPoll();holdPoll=null;await new Promise(resolve=>{releasePoll=resolve;});
@@ -76,9 +79,29 @@ test('collection controls in the workbench handle clicks once, including during 
   assert.match(remounted[0],/测试会话 A/);
   assert.equal(remounted[1],remounted[0],'unchanged status must restore the same detail after remounting');
   const repair=panel.getByRole('button',{name:'重新扫码',exact:true});
-  page.once('dialog',d=>d.dismiss());await repair.click();
+  // Reproduce a telemetry refresh between pointer down and pointer up.
+  await repair.scrollIntoViewIfNeeded();
+  await repair.evaluate(b=>b.addEventListener('click',()=>{window.repairClickObserved=true;},{once:true}));
+  const box=await repair.boundingBox();
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();
+  await panel.evaluate(el=>el.update());
+  await page.mouse.up();
+  assert.equal(await page.evaluate(()=>Boolean(window.repairClickObserved)),true,'heartbeat refresh swallowed the pointer click');
+  const confirm=panel.getByRole('button',{name:'确认重新扫码',exact:true});
+  await confirm.waitFor();
+  await panel.getByRole('button',{name:'取消',exact:true}).click();
   assert.equal(writes.length,2);
-  page.once('dialog',d=>d.accept());await repair.click();
+  await repair.click();await panel.evaluate(el=>el.update());await confirm.waitFor();
+  repairFails=true;await confirm.click();
+  await panel.getByText('原采集进程仍在退出',{exact:true}).waitFor();
+  await panel.evaluate(el=>el.update());
+  await panel.getByText('原采集进程仍在退出',{exact:true}).waitFor();
+  repairFails=false;await repair.click();
+  const requestStarted=new Promise(resolve=>{holdRepair=resolve;});
+  await confirm.click();
+  await requestStarted;
+  try{await panel.getByText(/正在为.*申请新二维码/).waitFor();}finally{releaseRepair();}
+
   await panel.getByAltText('使用此账号的 WhatsApp 扫码').waitFor();
   assert.deepEqual(writes.at(-1),['repair','A']);
   await panel.getByText(/后台采集状态：等待扫码/).waitFor();
