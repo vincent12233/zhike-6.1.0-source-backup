@@ -37,7 +37,9 @@ if(continuing) {
   checkpoint=previous.chats;
 }
 const archive=new AccountArchive(join(result,'archive.sqlite'),m=>proto.WebMessageInfo.encode(m).finish(),{allPrivate,maxPending:6});
-const status={connection:'等待连接',initialBatches:0,demandBatches:0,fullSyncRequested:0,devicePageRequests:0};
+// WhatsApp Web revision verified with rc14 through the QR event on 2026-12-01.
+let webVersion=[2,3000,1056643362];
+const status={webRevision:webVersion[2],connection:'等待连接',initialBatches:0,demandBatches:0,fullSyncRequested:0,devicePageRequests:0};
 const freshPairing=inline && process.argv.includes('--pair-again');
 const vault=openSessionVault(join(dir,'history-reader.vault'),{freshPairing});
 const resumeOnly = process.argv.includes('--resume');
@@ -112,7 +114,7 @@ function connect() {
     for(const kind of earlyReceipts.get(id)||[])receipt(id,kind);
     earlyReceipts.delete(id);
   }
-  const s=socket=makeSocket({auth:vault.auth,logger:pino({level:'silent'}),markOnlineOnConnect:false,
+  const s=socket=makeSocket({version:webVersion,auth:vault.auth,logger:pino({level:'silent'}),markOnlineOnConnect:false,
     syncFullHistory:true,shouldSyncHistoryMessage:()=>true});
   s.ws.on('CB:ack,class:message',n=>receipt(n.attrs.id,n.attrs.error?'serverErrors':'serverAcks'));
   s.ws.on('CB:receipt',n=>{
@@ -128,7 +130,7 @@ function connect() {
       const generation=++qrGeneration;
       const qr=await QRCode.toDataURL(u.qr,{width:384,margin:4});
       if(s===socket && generation===qrGeneration && !ready && !pairingExpired)qrImage=qr;
-      if(desktop && qrImage===qr)process.send({qr});
+      if(desktop && qrImage===qr){status.qrIssued=true;process.send({qr});}
     }
     if(u.connection==='open') {
       if(desktop)process.send({qr:''});
@@ -163,7 +165,23 @@ function connect() {
       const code=u.lastDisconnect?.error?.output?.statusCode;
       status.connection='已关闭';status.closeCode=Number(code)||null;
       if(code===515 && !ready && !status.openedAt && !status.initialBatches && !status.pairRestart){status.pairRestart=true;connect();return;}
-      if(desktop)return finish('设备连接已关闭');
+      if(inline && code===405 && !status.openedAt && !status.qrIssued && !status.versionChecked){
+        status.versionChecked=true;
+        let revision=0;
+        try{
+          const response=await fetch('https://web.whatsapp.com/sw.js',{redirect:'error',signal:AbortSignal.timeout(5000)});
+          if(response.ok)revision=Number((await response.text()).match(/\\?"client_revision\\?"\s*:\s*(\d{9,12})\b/)?.[1]);
+        }catch{ /* The original rejection remains the cause when the version lookup fails. */ }
+        if(closed || s!==socket)return;
+        if(Number.isSafeInteger(revision) && revision>webVersion[2]){
+          webVersion=[2,3000,revision];status.webRevision=revision;connect();return;
+        }
+      }
+      if(desktop){
+        if(code===405)return finish('WhatsApp 拒绝了客户端握手（405），请检查采集器版本');
+        if(code===401)return finish('设备授权已失效（401），请重新扫码');
+        return finish('设备连接已关闭'+(Number.isInteger(code)?'（'+code+'）':''));
+      }
       if(!status.openedAt && !vault.restored){
         pairingExpired=true;socket=null;status.connection='二维码已失效';report();return;
       }

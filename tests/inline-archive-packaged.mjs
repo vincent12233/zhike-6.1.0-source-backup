@@ -37,11 +37,23 @@ writeFileSync(worker,source.replace("from 'node:fs';","from './offline-report-fs
 const now=new Date().toISOString();
 const key=id=>createHash('sha256').update(JSON.stringify([id,now])).digest('hex');
 writeFileSync(join(dep,'offline-fixture.mjs'),`
-import {readFileSync,existsSync} from 'node:fs';import {join} from 'node:path';import {EventEmitter} from 'node:events';
-export default function({auth}){
+import {readFileSync,existsSync,appendFileSync} from 'node:fs';import {join} from 'node:path';import {EventEmitter} from 'node:events';
+const protocolFlag=${JSON.stringify(join(root,'protocol-mode'))}, attempts=${JSON.stringify(join(root,'attempts'))};
+globalThis.fetch=async url=>{
+ if(url!=='https://web.whatsapp.com/sw.js' || !existsSync(protocolFlag))throw Error('Unexpected fixture request');
+ return new Response('{"client_revision":1999999999}');
+};
+export default function({auth,version}){
  const one=readFileSync(join(process.argv[2],'seat.key'),'utf8')===${JSON.stringify(key('one'))};
  const peer=(one?'919000000001':'919000000002')+'@s.whatsapp.net';
  const ev=new EventEmitter(),ws=new EventEmitter();
+ if(one && existsSync(protocolFlag)){
+   appendFileSync(attempts,String(version[2])+'\\n');
+   if(version[2]!==1999999999 || readFileSync(protocolFlag,'utf8')==='reject'){
+     setTimeout(()=>ev.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:405}}}}),40);
+     return {ev,ws,end(){}};
+   }
+ }
  const msg=(id,fromMe,conversation,t)=>({key:{id,remoteJid:peer,fromMe},message:{conversation},messageTimestamp:t});
  const repair=process.argv.includes('--pair-again'),wrong=repair && existsSync(${JSON.stringify(join(root,"wrong"))});
  const owner=(wrong?'10000000009':one?'10000000001':'10000000002')+'@s.whatsapp.net';
@@ -190,5 +202,17 @@ try{
  try{await until(async()=>{const a=(await api(path)).accounts;return !a.find(x=>x.id==='one').enabled && a.find(x=>x.id==='two').running && a.find(x=>x.id==='two').filing.filled>=1;});}
  catch(error){console.error('Synthetic restart status',JSON.stringify((await api(path)).accounts.map(({id,enabled,running,phase,filing,saved})=>({id,enabled,running,phase,filing,saved}))));throw error;}
  assert.equal(seed.prepare("SELECT COUNT(*) n FROM ai_customer_field_evidence WHERE analysis_id LIKE 'inline-private:%' AND field_name='investor'").get().n,2);
+ const mode=join(root,'protocol-mode'),attempts=join(root,'attempts');
+ writeFileSync(mode,'recover');
+ await api(path,{action:'repair',accountId:'one',consent:true});
+ await until(async()=> (await account('one')).runtimePhase==='qr');
+ await until(async()=> (await account('one')).runtimePhase==='online');
+ writeFileSync(mode,'reject');
+ await api(path,{action:'repair',accountId:'one',consent:true});
+ await until(async()=> (await account('one')).runtimePhase==='rejected');
+ await delay(5500);
+ assert.deepEqual(readFileSync(attempts,'utf8').trim().split(/\s+/),['1056643362','1999999999','1056643362','1999999999']);
+ assert.equal((await account('two')).runtimePhase,'online');
+ console.log('Passed: handshake uses the validated revision, one 405 recovery, persistent rejection pauses the seat, other seat remains online.');
  console.log('Passed: two concurrent accounts, unread history, live increment, same-page status, contextual investor yes/no, protected manual values, two-message evidence, independent stop, restart and idempotent filing.');
 }finally{seed?.close();if(child.exitCode===null){child.kill();await once(child,'exit');}}

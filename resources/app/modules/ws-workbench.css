@@ -1161,4 +1161,6 @@ body.ws-workspace-active .ws-workbench-shell .ws-workspace-page-content > .ws-co
 .ws-collector-viewport { position: relative; flex: 1 1 auto; min-height: 290px; }
 zhike-inline-archive .data-table tbody td { color: #233950; }
 zhike-inline-archive .data-table thead th { color: #eef5ff; }
+zhike-inline-archive [data-repair-panel][hidden],
+zhike-inline-archive [data-repair-panel] [hidden] { display: none !important; }
 zhike-archive-ai { display: block; }

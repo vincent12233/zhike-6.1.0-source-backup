@@ -103,7 +103,7 @@
       else if(stage==='waiting'){
         if(account.runtimePhase==='online'){
           message=label+'已连接。';repairs.delete(account.id);
-        }else if(['stopped','relink','unresponsive','reconnecting'].includes(account.runtimePhase)){
+        }else if(['stopped','relink','unresponsive','reconnecting','rejected'].includes(account.runtimePhase)){
           message=account.reason||account.phase;
         }else message=Date.now()-flow.since>=45000?'暂未收到二维码，可以重新扫码。':'请求已提交，正在等待 WhatsApp 返回二维码…';
       }

@@ -80,6 +80,8 @@ test('collection controls in the workbench handle clicks once, including during 
   assert.equal(remounted[1],remounted[0],'unchanged status must restore the same detail after remounting');
   const repair=panel.getByRole('button',{name:'重新扫码',exact:true});
   // Reproduce a telemetry refresh between pointer down and pointer up.
+  const panelButtons=panel.locator('[data-repair-panel] button:visible');
+  assert.deepEqual(await panelButtons.allTextContents(),['重新扫码']);
   await repair.scrollIntoViewIfNeeded();
   await repair.evaluate(b=>b.addEventListener('click',()=>{window.repairClickObserved=true;},{once:true}));
   const box=await repair.boundingBox();
@@ -89,6 +91,7 @@ test('collection controls in the workbench handle clicks once, including during 
   assert.equal(await page.evaluate(()=>Boolean(window.repairClickObserved)),true,'heartbeat refresh swallowed the pointer click');
   const confirm=panel.getByRole('button',{name:'确认重新扫码',exact:true});
   await confirm.waitFor();
+  assert.deepEqual(await panelButtons.allTextContents(),['确认重新扫码','取消']);
   await panel.getByRole('button',{name:'取消',exact:true}).click();
   assert.equal(writes.length,2);
   await repair.click();await panel.evaluate(el=>el.update());await confirm.waitFor();

@@ -32,6 +32,8 @@ export function inlineArchiveService(dataRoot,accounts,fileFacts,filingSummary,e
           analyzed.set(key,{digest,revision:crmRevision(),at:Date.now()});
         }else if(!seat.running){
           const state=controller.status(seat.id,key,sessions);
+          // Try once on a new desktop launch so an upgraded client can recover its seats.
+          if(state.code===405 && retries.has(key))continue;
           if([401,403,440].includes(state.code) || /需要重新配对|要求重新配对|核验失败|初始化失败|二维码已失效/.test(state.phase)){
             controller.disable(seat.id,key);
             continue;
@@ -57,9 +59,10 @@ export function inlineArchiveService(dataRoot,accounts,fileFacts,filingSummary,e
           else if(state.qr)runtimePhase='qr';
           else runtimePhase=seat.verified?'online':'connecting';
         }else if(seat.running)runtimePhase='stopping';
+        else if(seat.enabled && state.code===405 && retries.has(key))runtimePhase='rejected';
         else runtimePhase=needsPair?'relink':seat.enabled?'reconnecting':'stopped';
       }
-      const labels={idle:'等待授权',stopped:'已停止',stopping:'正在停止',online:'后台已连接',qr:'等待扫码',connecting:'正在建立连接',reconnecting:'等待重连',unresponsive:'采集进程无响应',relink:'需要重新扫码'};
+      const labels={rejected:'连接被拒绝（405），已暂停重试',idle:'等待授权',stopped:'已停止',stopping:'正在停止',online:'后台已连接',qr:'等待扫码',connecting:'正在建立连接',reconnecting:'等待重连',unresponsive:'采集进程无响应',relink:'需要重新扫码'};
       return {id:row.id,name:row.display_name||row.id,enabled:!!seat?.enabled,running:!!seat?.running,
         bound:!!seat,runtimePhase,phase:labels[runtimePhase],heartbeat:state.heartbeat||0,
         lastMessageAt:state.lastMessageAt,lastBatchAt:state.lastBatchAt,
@@ -77,12 +80,13 @@ export function inlineArchiveService(dataRoot,accounts,fileFacts,filingSummary,e
       if(!seat)throw Error('尚未绑定采集会话');
       pairing.add(accountId);
       return controller.pairAgain(seat.id,seat.seat,()=>allowed(seat.seat),expectedBinding(row))
-        .then(()=>status(accountId)).finally(()=>pairing.delete(accountId));
+        .then(()=>{retries.set(seat.seat,{at:0,attempt:0});return status(accountId);}).finally(()=>pairing.delete(accountId));
     }
     if(action==='stop'){revoke(accountId);return status(accountId);}
     if(action!=='enable' || consent!==true)throw Error('请先授权该账号自动采集与补档');
     const key=seatKey(row);
     controller.start(archiveId,key,()=>allowed(key),expectedBinding(row));
+    retries.set(key,{at:0,attempt:0});
     return status(accountId);
   }
   function providerSeats(){
